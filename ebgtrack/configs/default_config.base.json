@@ -1,0 +1,8 @@
+{
+  "twai_repository_path": null,
+  "synthseg_repository_path": null,
+  "synthseg_conda_env": null,
+  "data_dir": null,
+  "cohorts_dir": null,
+  "verbosity": 2
+}

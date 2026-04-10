@@ -1,0 +1,6 @@
+The example fetal subject is part of a publicly avaiable dataset:
+Shen, L., Zheng, J., Shpanskaya, K., McKenna, E.S., Atluri, M., Guimaraes, C.V., Dahmoush, H., Halabi, S.S. & Yeom, K.W. Fetal Brain MRI from Stanford Lucile Packard Children's Hospital. Stanford Digital Repository. Available at: https://purl.stanford.edu/sf714wg0636 (2021).
+The data has been reshaped in .nii.gz format to comply with EBGTrack format.
+
+The example neonatal subject is part a publicly avaiable dataset:
+Akinci D'Antonoli, T., Todea, R.-A., Datta, A., Stieltjes, B., Leu, N., Prüfer, F., & Wasserthal, J. (2023). Large dataset of infancy and early childhood brain MRIs (T1w and T2w) (1.1) [Data set]. Zenodo. https://doi.org/10.5281/zenodo.8055666

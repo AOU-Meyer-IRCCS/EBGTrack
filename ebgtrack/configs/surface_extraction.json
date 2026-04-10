@@ -1,0 +1,26 @@
+{
+  "fetal": {
+    "base_vertices": 30000,
+    "scale_factors": {
+      "pial": 1.0,
+      "white": 1.0,
+      "subcortical": 0.5,
+      "brainstem": 0.4,
+      "cerebellum": 0.7,
+      "ventricles": 0.3,
+      "corpus_callosum": 0.3
+    }
+  },
+  "neonatal": {
+    "base_vertices": 50000,
+    "scale_factors": {
+      "pial": 1.0,
+      "white": 1.0,
+      "subcortical": 0.5,
+      "brainstem": 0.4,
+      "cerebellum": 0.7,
+      "ventricles": 0.3,
+      "corpus_callosum": 0.3
+    }
+  }
+}

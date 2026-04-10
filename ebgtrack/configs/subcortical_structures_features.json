@@ -1,0 +1,90 @@
+{
+  "basal_ganglia": {
+    "bilateral": true,
+    "asymmetry": false,
+    "volume_mm3": true,
+    "surface_mm2": true,
+    "compactness": true,
+    "surface_volume_ratio": false,
+    "mean_thickness_mm": false,
+    "midsagittal_area_cm2": false,
+    "elongation": false
+  },
+  "cerebellum": {
+    "bilateral": true,
+    "asymmetry": true,
+    "volume_mm3": true,
+    "surface_mm2": true,
+    "compactness": false,
+    "surface_volume_ratio": false,
+    "mean_thickness_mm": false,
+    "midsagittal_area_cm2": false,
+    "elongation": false
+  },
+  "corpus_callosum": {
+    "bilateral": false,
+    "asymmetry": false,
+    "volume_mm3": false,
+    "surface_mm2": false,
+    "compactness": false,
+    "surface_volume_ratio": false,
+    "mean_thickness_mm": true,
+    "midsagittal_area_cm2": true,
+    "elongation": true
+  },
+  "fourth_ventricle": {
+    "bilateral": false,
+    "asymmetry": false,
+    "volume_mm3": true,
+    "surface_mm2": true,
+    "compactness": false,
+    "surface_volume_ratio": false,
+    "mean_thickness_mm": false,
+    "midsagittal_area_cm2": false,
+    "elongation": false
+  },
+  "lateral_ventricle": {
+    "bilateral": true,
+    "asymmetry": true,
+    "volume_mm3": true,
+    "surface_mm2": true,
+    "compactness": false,
+    "surface_volume_ratio": false,
+    "mean_thickness_mm": false,
+    "midsagittal_area_cm2": false,
+    "elongation": false
+  },
+  "thalamus": {
+    "bilateral": true,
+    "asymmetry": false,
+    "volume_mm3": true,
+    "surface_mm2": true,
+    "compactness": false,
+    "surface_volume_ratio": true,
+    "mean_thickness_mm": false,
+    "midsagittal_area_cm2": false,
+    "elongation": false
+  },
+  "third_ventricle": {
+    "bilateral": false,
+    "asymmetry": false,
+    "volume_mm3": true,
+    "surface_mm2": true,
+    "compactness": false,
+    "surface_volume_ratio": false,
+    "mean_thickness_mm": false,
+    "midsagittal_area_cm2": false,
+    "elongation": false
+  },
+  "vermis": {
+    "bilateral": false,
+    "asymmetry": false,
+    "volume_mm3": true,
+    "surface_mm2": true,
+    "compactness": false,
+    "surface_volume_ratio": false,
+    "mean_thickness_mm": true,
+    "midsagittal_area_cm2": false,
+    "elongation": false
+  }
+}

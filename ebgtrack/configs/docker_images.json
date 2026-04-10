@@ -1,0 +1,10 @@
+{
+  "twai": "twai:latest",
+  "bibsnet": "dcanumn/bibsnet:latest",
+  "vinna4neonates": "deepmi/vinna4neonates:latest",
+  "dhcp": "biomedia/dhcp-structural-pipeline:fetal",
+  "svrtk": "fetalsvrtk/svrtk:general_auto_amd",
+  "niftymic": "renbem/niftymic:latest",
+  "nesvor": "junshenxu/nesvor",
+  "fetal-bet": "faghihpirayesh/fetal-bet"
+}

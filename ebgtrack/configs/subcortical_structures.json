@@ -1,0 +1,15 @@
+[
+  "thalamus_L",
+  "thalamus_R",
+  "basal_ganglia_L",
+  "basal_ganglia_R",
+  "cerebellum_L",
+  "cerebellum_R",
+  "vermis",
+  "brainstem",
+  "corpus_callosum",
+  "third_ventricle",
+  "fourth_ventricle",
+  "lateral_ventricle_L",
+  "lateral_ventricle_R"
+]

@@ -1,0 +1,39 @@
+{
+  "lgi_smoothing_iterations": 20,
+  "lgi_smoothing_lambda": 0.1,
+  "smoothing_iterations": 20,
+  "smoothing_lambda": 0.1,
+  "geodesic_radius": 25.0,
+  "sulcal_use_convex_hull": true,
+  "smooth_metrics": [
+    "thickness",
+    "area",
+    "volume"
+  ],
+  "metrics": {
+    "lgi": {
+      "in_white": true,
+      "in_pial": true
+    },
+    "thickness": {
+      "in_white": false,
+      "in_pial": true
+    },
+    "curvature": {
+      "in_white": true,
+      "in_pial": true
+    },
+    "area": {
+      "in_white": true,
+      "in_pial": true
+    },
+    "volume": {
+      "in_white": true,
+      "in_pial": true
+    },
+    "sulcal_depth": {
+      "in_white": true,
+      "in_pial": true
+    }
+  }
+}

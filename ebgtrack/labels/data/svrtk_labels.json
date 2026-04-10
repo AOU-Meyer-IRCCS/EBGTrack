@@ -1,0 +1,22 @@
+{
+    "0": "background",
+    "1": "extra_axial_csf_l",
+    "2": "extra_axial_csf_r",
+    "3": "grey_matter_l",
+    "4": "grey_matter_r",
+    "5": "white_matter_l",
+    "6": "white_matter_r",
+    "7": "lateral_ventricle_l",
+    "8": "lateral_ventricle_r",
+    "9": "septum_pellucidum",
+    "10": "brainstem",
+    "11": "cerebellum_l",
+    "12": "cerebellum_r",
+    "13": "vermis",
+    "14": "basal_ganglia_l",
+    "15": "basal_ganglia_r",
+    "16": "thalamic_nuclei_l",
+    "17": "thalamic_nuclei_r",
+    "18": "third_ventricle",
+    "19": "fourth_ventricle"
+}

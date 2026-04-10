@@ -1,0 +1,8 @@
+{
+  "frontal": 1,
+  "temporal": 2,
+  "parietal": 3,
+  "occipital": 4,
+  "limbic": 5,
+  "insula": 6
+}

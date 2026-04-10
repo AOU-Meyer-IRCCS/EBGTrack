@@ -1,0 +1,42 @@
+{
+  "fetal": {
+    "alpha": 0.05,
+    "verbose": 1,
+    "search_angle": 100,
+    "multiresolution": 1,
+    "isotropic_resolution": 0.8,
+    "bias_field_correction": 1,
+    "intensity_correction": 1,
+    "iter_max": 8,
+    "two_step_cycles": 5,
+    "run_diagnostics": 0,
+    "outlier_rejection": 1,
+    "threshold_first": 0.3,
+    "threshold": 0.6,
+    "v2v_robust": 0,
+    "interleave": 3,
+    "s2v_hierarchical": 1,
+    "automatic_target_stack": 1,
+    "sda": 0
+  },
+  "neonatal": {
+    "alpha": 0.05,
+    "verbose": 1,
+    "search_angle": 100,
+    "multiresolution": 1,
+    "isotropic_resolution": 0.8,
+    "bias_field_correction": 1,
+    "intensity_correction": 1,
+    "iter_max": 8,
+    "two_step_cycles": 5,
+    "run_diagnostics": 0,
+    "outlier_rejection": 1,
+    "threshold_first": 0.3,
+    "threshold": 0.6,
+    "v2v_robust": 0,
+    "interleave": 3,
+    "s2v_hierarchical": 1,
+    "automatic_target_stack": 0,
+    "sda": 0
+  }
+}

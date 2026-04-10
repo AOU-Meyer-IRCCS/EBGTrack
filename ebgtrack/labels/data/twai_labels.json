@@ -1,0 +1,11 @@
+{
+    "0": "background",
+    "1": "white_matter",
+    "2": "intra_axial_csf",
+    "3": "cerebellum",
+    "4": "extra_axial_csf",
+    "5": "grey_matter",
+    "6": "nuclei",
+    "7": "brainstem",
+    "8": "corpus_callosum"
+}
