@@ -332,10 +332,13 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 If you use this package in your research, please cite:
 
 ```bibtex
-@software{EBGTrack,
-  title={EBGTrack: Brain Analysis Package for Fetal and Neonatal MRI},
-  author={AOU-Meyer-IRCCS},
+@inproceedings{EBGTrack2025,
+  title={Tracking Structural Patterns in Early Brain Growth: an Automated Pipeline for Longitudinal Fetal and Neonatal MRI},
+  author={Correnti, F. and Fiori, S. and Guerrini, R. and Lenge, M.},
+  booktitle={2025 IEEE International Conference on Metrology for eXtended Reality, Artificial Intelligence and Neural Engineering (MetroXRAINE)},
   year={2025},
+  pages={972-977},
+  doi={10.1109/MetroXRAINE66377.2025.11340175},
   url={https://github.com/AOU-Meyer-IRCCS/EBGTrack}
 }
 ```
