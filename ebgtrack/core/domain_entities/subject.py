@@ -762,7 +762,7 @@ class Subject:
         Args:
             feature_types: List of feature types to load. If None, loads all available features.
         """
-        self.features.enroll_features()
+        self.features.enroll_features(feature_types)
 
     def get_feature_summary(self) -> Dict[str, Any]:
         """

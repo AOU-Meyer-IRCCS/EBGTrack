@@ -112,6 +112,22 @@ class FilterCondition(ABC):
             filters (structure, hemisphere, feature, etc.) for DataFrame filtering.
         """
         return True
+
+    def _any_scan_matches(
+        self,
+        subject: 'Subject',
+        scan_types: Optional[Tuple[Literal["fetal", "neonatal"], ...]] = None,
+    ) -> bool:
+        """Return True if evaluate_scan passes for any scan on the subject."""
+        if scan_types is None or "fetal" in scan_types:
+            for scan in subject.fetal.scans.values():
+                if self.evaluate_scan(scan):
+                    return True
+        if scan_types is None or "neonatal" in scan_types:
+            for scan in subject.neonatal.scans.values():
+                if self.evaluate_scan(scan):
+                    return True
+        return False
     
     def __and__(self, other: 'FilterCondition') -> 'FilterExpression':
         """Combine with AND operator."""
@@ -197,19 +213,10 @@ class StepCompleteCondition(FilterCondition):
     
     def __init__(self, step: Union[str, Type['PipelineStep'], 'PipelineStep'], 
                  present: bool = True):
+        from ..core.statusreport import _resolve_step_name
         self.step = step
         self.present = present
-        self._step_name = self._resolve_step_name()
-    
-    def _resolve_step_name(self) -> str:
-        """Resolve step to string name."""
-        if isinstance(self.step, str):
-            return self.step
-        if hasattr(self.step, 'STEP_NAME'):
-            return self.step.STEP_NAME
-        if hasattr(self.step, 'name'):
-            return self.step.name
-        return str(self.step)
+        self._step_name = _resolve_step_name(step)
     
     @property
     def level(self) -> FilterLevel:
@@ -224,13 +231,7 @@ class StepCompleteCondition(FilterCondition):
     
     def evaluate_subject(self, subject: 'Subject') -> bool:
         """Check if step is complete for any scan in subject."""
-        for scan_id, scan in subject.fetal.scans.items():
-            if self.evaluate_scan(scan):
-                return True
-        for scan_id, scan in subject.neonatal.scans.items():
-            if self.evaluate_scan(scan):
-                return True
-        return False
+        return self._any_scan_matches(subject)
     
     def description(self) -> str:
         status = "complete" if self.present else "missing"
@@ -287,14 +288,9 @@ class ModalityCondition(FilterCondition):
         return str(scan_modality) == self.modality
     
     def evaluate_subject(self, subject: 'Subject') -> bool:
-        for scan in subject.fetal.scans.values():
-            if self.evaluate_scan(scan):
-                return True
-        for scan in subject.neonatal.scans.values():
-            if self.evaluate_scan(scan):
-                return True
-        return False
-    
+        """Check if subject has any scan matching this modality."""
+        return self._any_scan_matches(subject)
+
     def description(self) -> str:
         return f"modality == '{self.modality}'"
 
@@ -308,37 +304,32 @@ def _validate_operator_and_unit(operator: str, unit: str) -> None:
         raise ValueError(f"Invalid unit: {unit}. Must be one of: days, weeks, months, years")
 
 
-def _weeks_to_unit(weeks_value: float, unit: str, age_obj: Optional[Any] = None) -> Optional[float]:
-    """Convert a value expressed in weeks to the requested unit.
+def _apply_operator(operator: str, lhs: float, rhs: float) -> bool:
+    """Apply a comparison operator to two numeric values."""
+    if operator == '>':
+        return lhs > rhs
+    if operator == '<':
+        return lhs < rhs
+    if operator == '>=':
+        return lhs >= rhs
+    if operator == '<=':
+        return lhs <= rhs
+    if operator == '==':
+        return lhs == rhs
+    if operator == '!=':
+        return lhs != rhs
+    return False
 
-    If an Age object is available, its constants are preferred.
-    Returns None if unit is unsupported.
-    """
-    if unit == 'weeks':
-        return weeks_value
 
-    # Prefer constants from the provided Age instance
-    if age_obj is not None:
-        try:
-            if unit == 'days':
-                return weeks_value * age_obj.DAYS_PER_WEEK
-            if unit == 'months':
-                return weeks_value / age_obj.WEEKS_PER_MONTH
-            if unit == 'years':
-                return weeks_value / (age_obj.WEEKS_PER_MONTH * age_obj.MONTHS_PER_YEAR)
-        except Exception:
-            return None
-
-    # Fallback: import Age for conversion constants
+def _weeks_to_unit(weeks_value: float, unit: str) -> Optional[float]:
+    """Convert a value in weeks to the requested unit. Returns None on failure."""
     from ..core.domain_entities.age import Age
+    try:
+        return Age.weeks_to_unit(weeks_value, unit)
+    except Exception:
+        return None
 
-    if unit == 'days':
-        return weeks_value * Age.DAYS_PER_WEEK
-    if unit == 'months':
-        return weeks_value / Age.WEEKS_PER_MONTH
-    if unit == 'years':
-        return weeks_value / (Age.WEEKS_PER_MONTH * Age.MONTHS_PER_YEAR)
-    return None
+
 class GestationalAgeCondition(FilterCondition):
     """Filter by gestational age with support for different age units."""
 
@@ -372,36 +363,16 @@ class GestationalAgeCondition(FilterCondition):
             weeks_value = age_obj.gestational_age
             if weeks_value is None:
                 return False
-            age_value = _weeks_to_unit(weeks_value, self.unit, age_obj=age_obj)
+            age_value = _weeks_to_unit(weeks_value, self.unit)
             if age_value is None:
                 return False
         except (AttributeError, TypeError):
             return False
         
-        # Apply the operator
-        if self.operator == '>':
-            return age_value > self.value
-        elif self.operator == '<':
-            return age_value < self.value
-        elif self.operator == '>=':
-            return age_value >= self.value
-        elif self.operator == '<=':
-            return age_value <= self.value
-        elif self.operator == '==':
-            return age_value == self.value
-        elif self.operator == '!=':
-            return age_value != self.value
-        return False
+        return _apply_operator(self.operator, age_value, self.value)
     
     def evaluate_subject(self, subject: 'Subject') -> bool:
-        # Check if any scan in the subject matches
-        for scan in subject.fetal.scans.values():
-            if self.evaluate_scan(scan):
-                return True
-        for scan in subject.neonatal.scans.values():
-            if self.evaluate_scan(scan):
-                return True
-        return False
+        return self._any_scan_matches(subject)
     
     def evaluate_dataframe_row(self, row: 'Series') -> bool:
         """Check if the DataFrame row matches the gestational age condition."""
@@ -409,29 +380,13 @@ class GestationalAgeCondition(FilterCondition):
             return True
         
         try:
-            # In feature DataFrames, scan_age is already normalized (in weeks)
             weeks_value = float(row['scan_age'])
             age_value = _weeks_to_unit(weeks_value, self.unit)
             if age_value is None:
                 return False
-            
-            # Apply the operator
-            if self.operator == '>':
-                return age_value > self.value
-            elif self.operator == '<':
-                return age_value < self.value
-            elif self.operator == '>=':
-                return age_value >= self.value
-            elif self.operator == '<=':
-                return age_value <= self.value
-            elif self.operator == '==':
-                return age_value == self.value
-            elif self.operator == '!=':
-                return age_value != self.value
+            return _apply_operator(self.operator, age_value, self.value)
         except (ValueError, TypeError, KeyError):
             return False
-        
-        return False
     
     def description(self) -> str:
         return f"GA {self.operator} {self.value} {self.unit}"
@@ -472,33 +427,16 @@ class PostNatalAgeCondition(FilterCondition):
             weeks_value = age_obj.postnatal_age
             if weeks_value is None:
                 return False
-            age_value = _weeks_to_unit(weeks_value, self.unit, age_obj=age_obj)
+            age_value = _weeks_to_unit(weeks_value, self.unit)
             if age_value is None:
                 return False
         except (AttributeError, TypeError):
             return False
         
-        # Apply the operator
-        if self.operator == '>':
-            return age_value > self.value
-        elif self.operator == '<':
-            return age_value < self.value
-        elif self.operator == '>=':
-            return age_value >= self.value
-        elif self.operator == '<=':
-            return age_value <= self.value
-        elif self.operator == '==':
-            return age_value == self.value
-        elif self.operator == '!=':
-            return age_value != self.value
-        return False
+        return _apply_operator(self.operator, age_value, self.value)
     
     def evaluate_subject(self, subject: 'Subject') -> bool:
-        # Only check neonatal scans for postnatal age
-        for scan in subject.neonatal.scans.values():
-            if self.evaluate_scan(scan):
-                return True
-        return False
+        return self._any_scan_matches(subject, scan_types=("neonatal",))
     
     def description(self) -> str:
         return f"Postnatal Age {self.operator} {self.value} {self.unit}"
@@ -539,20 +477,7 @@ class AgeAtBirthCondition(FilterCondition):
         if age_value is None:
             return False
         
-        # Apply the operator
-        if self.operator == '>':
-            return age_value > self.value
-        elif self.operator == '<':
-            return age_value < self.value
-        elif self.operator == '>=':
-            return age_value >= self.value
-        elif self.operator == '<=':
-            return age_value <= self.value
-        elif self.operator == '==':
-            return age_value == self.value
-        elif self.operator == '!=':
-            return age_value != self.value
-        return False
+        return _apply_operator(self.operator, age_value, self.value)
     
     def description(self) -> str:
         return f"Age at Birth {self.operator} {self.value} {self.unit}"
@@ -708,7 +633,6 @@ class CustomCondition(FilterCondition):
     def evaluate_subject(self, subject: 'Subject') -> bool:
         if self._level == FilterLevel.SUBJECT:
             return self.func(subject)
-        # For scan-level, check if any scan matches
         for scan in subject.fetal.scans.values():
             if self.func(scan):
                 return True
@@ -750,14 +674,7 @@ class TagCondition(FilterCondition):
         if self._level == FilterLevel.SUBJECT:
             has_tag = hasattr(subject, 'tags') and self.tag in getattr(subject, 'tags', [])
             return has_tag if self.present else not has_tag
-        # For scan-level, check if any scan has the tag
-        for scan in subject.fetal.scans.values():
-            if self.evaluate_scan(scan):
-                return True
-        for scan in subject.neonatal.scans.values():
-            if self.evaluate_scan(scan):
-                return True
-        return False
+        return self._any_scan_matches(subject)
     
     def description(self) -> str:
         level_str = "subject" if self._level == FilterLevel.SUBJECT else "scan"
@@ -791,14 +708,7 @@ class AnyTagCondition(FilterCondition):
         if self._level == FilterLevel.SUBJECT:
             subject_tags = getattr(subject, 'tags', [])
             return any(tag in subject_tags for tag in self.tags)
-        # For scan-level, check if any scan has any of the tags
-        for scan in subject.fetal.scans.values():
-            if self.evaluate_scan(scan):
-                return True
-        for scan in subject.neonatal.scans.values():
-            if self.evaluate_scan(scan):
-                return True
-        return False
+        return self._any_scan_matches(subject)
     
     def description(self) -> str:
         level_str = "subject" if self._level == FilterLevel.SUBJECT else "scan"
@@ -831,14 +741,7 @@ class AllTagsCondition(FilterCondition):
         if self._level == FilterLevel.SUBJECT:
             subject_tags = getattr(subject, 'tags', [])
             return all(tag in subject_tags for tag in self.tags)
-        # For scan-level, check if any scan has all of the tags
-        for scan in subject.fetal.scans.values():
-            if self.evaluate_scan(scan):
-                return True
-        for scan in subject.neonatal.scans.values():
-            if self.evaluate_scan(scan):
-                return True
-        return False
+        return self._any_scan_matches(subject)
     
     def description(self) -> str:
         level_str = "subject" if self._level == FilterLevel.SUBJECT else "scan"
@@ -849,90 +752,54 @@ class AllTagsCondition(FilterCondition):
 # Feature-specific filter conditions (for DataFrame filtering)
 # =============================================================================
 
-class StructureCondition(FilterCondition):
+class DataFrameColumnCondition(FilterCondition):
+    """Filter by equality on a DataFrame column (for feature data)."""
+
+    def __init__(self, column: str, value: Any):
+        self.column = column
+        if hasattr(value, 'value'):
+            self.value = value.value
+        else:
+            self.value = value
+
+    @property
+    def level(self) -> FilterLevel:
+        return FilterLevel.SCAN
+
+    def evaluate_scan(self, scan: 'Scan') -> bool:
+        return True
+
+    def evaluate_subject(self, subject: 'Subject') -> bool:
+        return True
+
+    def evaluate_dataframe_row(self, row: 'Series') -> bool:
+        if self.column not in row.index:
+            return True
+        return row[self.column] == self.value
+
+    def description(self) -> str:
+        return f"{self.column} == '{self.value}'"
+
+
+class StructureCondition(DataFrameColumnCondition):
     """Filter by brain structure (for feature data)."""
-    
+
     def __init__(self, structure: Union[str, Any]):
-        # Convert enum to string if needed
-        self.structure = structure.value if hasattr(structure, 'value') else str(structure)
-    
-    @property
-    def level(self) -> FilterLevel:
-        return FilterLevel.SCAN
-    
-    def evaluate_scan(self, scan: 'Scan') -> bool:
-        """Not applicable to scan objects."""
-        return True
-    
-    def evaluate_subject(self, subject: 'Subject') -> bool:
-        """Not applicable to subject objects."""
-        return True
-    
-    def evaluate_dataframe_row(self, row: 'Series') -> bool:
-        """Check if the DataFrame row matches the structure."""
-        if 'structure' not in row.index:
-            return True
-        return row['structure'] == self.structure
-    
-    def description(self) -> str:
-        return f"structure == '{self.structure}'"
+        super().__init__('structure', structure)
 
 
-class HemisphereCondition(FilterCondition):
+class HemisphereCondition(DataFrameColumnCondition):
     """Filter by hemisphere (for feature data)."""
-    
+
     def __init__(self, hemisphere: Union[str, Any]):
-        # Convert enum to string if needed
-        self.hemisphere = hemisphere.value if hasattr(hemisphere, 'value') else str(hemisphere)
-    
-    @property
-    def level(self) -> FilterLevel:
-        return FilterLevel.SCAN
-    
-    def evaluate_scan(self, scan: 'Scan') -> bool:
-        """Not applicable to scan objects."""
-        return True
-    
-    def evaluate_subject(self, subject: 'Subject') -> bool:
-        """Not applicable to subject objects."""
-        return True
-    
-    def evaluate_dataframe_row(self, row: 'Series') -> bool:
-        """Check if the DataFrame row matches the hemisphere."""
-        if 'hemisphere' not in row.index:
-            return True
-        return row['hemisphere'] == self.hemisphere
-    
-    def description(self) -> str:
-        return f"hemisphere == '{self.hemisphere}'"
+        super().__init__('hemisphere', hemisphere)
 
 
-class FeatureCondition(FilterCondition):
+class FeatureCondition(DataFrameColumnCondition):
     """Filter by feature name (for feature data)."""
-    
+
     def __init__(self, feature: str):
-        self.feature = feature
-    
-    @property
-    def level(self) -> FilterLevel:
-        return FilterLevel.SCAN
-    
-    def evaluate_scan(self, scan: 'Scan') -> bool:
-        """Not applicable to scan objects."""
-        return True
-    
-    def evaluate_subject(self, subject: 'Subject') -> bool:
-        """Not applicable to subject objects."""
-        return True
-    
-    def evaluate_dataframe_row(self, row: 'Series') -> bool:
-        """Check if the DataFrame row matches the feature."""
-        if 'feature' not in row.index:
-            return True
-        return row['feature'] == self.feature
-    
-    def description(self) -> str:
-        return f"feature == '{self.feature}'"
+        super().__init__('feature', feature)
 
 
 class SubjectIDsCondition(FilterCondition):
@@ -1091,13 +958,6 @@ def matches_custom(func: Callable,
                    level: FilterLevel = FilterLevel.SCAN,
                    description: str = "custom") -> CustomCondition:
     """Create a custom filter condition with a user-provided function."""
-    return CustomCondition(func, level, description)
-
-
-def custom(func: Callable, 
-           level: FilterLevel = FilterLevel.SCAN,
-           description: str = "custom") -> CustomCondition:
-    """Create a custom filter condition."""
     return CustomCondition(func, level, description)
 
 

@@ -11,13 +11,16 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from matplotlib import font_manager
 import warnings
-from typing import Dict, Any, List, Optional, Union, Tuple, Type
+from typing import Dict, Any, List, Optional, Union, Tuple, Type, TYPE_CHECKING
 from scipy import stats
 from ..utils.exceptions import ValidationError
 
 from .features import CohortFeatureContainer, FeatureAccessor
 from .models import FittingModel, LinearModel, LogisticModel, ExponentialModel, BiphasicModel, select_best_model
 from ..utils.print_utils import print_error
+
+if TYPE_CHECKING:
+    from .anomaly import AnomalyDetector, MultivariateAnomalyDetector
 
 # Set up aesthetic styling
 plt.style.use('seaborn-v0_8-whitegrid')
@@ -1002,9 +1005,447 @@ def plot_model_selection_visualization(cohort: CohortFeatureContainer,
         title_parts.append(f"{hemisphere.upper()} Hemisphere")
     if scan_type:
         title_parts.append(f"{scan_type.title()} Scans")
-    
+
     title = ' - '.join(title_parts)
     fig.suptitle(title, fontsize=16, fontweight='bold', y=0.98)
-    
+
     plt.tight_layout(rect=[0, 0, 1, 0.96])
+    return fig
+
+
+# ===== ANOMALY DETECTION PLOTTING METHODS =====
+
+def _title_parts_for(structure: Optional[str], hemisphere: Optional[str],
+                      feature: Optional[str], scan_type: Optional[str]) -> List[str]:
+    """Shared title-building helper for anomaly detection plots."""
+    parts = []
+    if feature:
+        parts.append(feature.replace('_', ' ').title())
+    if structure:
+        parts.append(f"{structure.title()}")
+    if hemisphere:
+        parts.append(f"{hemisphere.upper()} Hemisphere")
+    if scan_type:
+        parts.append(f"{scan_type.title()} Scans")
+    return parts
+
+
+# Ground-truth class colors (not flagged/not-flagged): pathological positives in
+# orange, negatives in light blue - independent of whether the flagger got it right.
+_CLASS_POSITIVE_COLOR = '#F39C12'   # orange
+_CLASS_NEGATIVE_COLOR = '#85C1E9'   # light blue ("azzurrino")
+_CORRECT_MARK_COLOR = '#2ECC71'     # green tick
+_INCORRECT_MARK_COLOR = '#E74C3C'   # red X
+
+
+def _split_by_class(flag_result: pd.DataFrame, positive_ids: Optional[List[str]]) -> pd.DataFrame:
+    """
+    Annotate `flag_result` with ground-truth class info, if `positive_ids` is given:
+    - is_positive: True if subject_id is in positive_ids (the pathological class).
+    - correct: True if is_anomalous matches is_positive (correctly categorized).
+    - point_color: class color (orange for positive, light blue for negative).
+
+    If `positive_ids` is None, falls back to the old flagged/not-flagged scheme
+    (point_color by is_anomalous, correct undefined/NaN) so callers without ground
+    truth still get a sensible plot.
+    """
+    df = flag_result.copy()
+    if positive_ids is not None:
+        positive_set = set(positive_ids)
+        df['is_positive'] = df['subject_id'].isin(positive_set)
+        df['correct'] = df['is_anomalous'] == df['is_positive']
+        df['point_color'] = np.where(df['is_positive'], _CLASS_POSITIVE_COLOR, _CLASS_NEGATIVE_COLOR)
+    else:
+        df['is_positive'] = None
+        df['correct'] = None
+        df['point_color'] = np.where(df['is_anomalous'], _CLASS_POSITIVE_COLOR, _CLASS_NEGATIVE_COLOR)
+    return df
+
+
+def _annotate_subject_points(
+    ax,
+    df: pd.DataFrame,
+    x_col: str,
+    y_col: str,
+    *,
+    show_subject_labels: bool = False,
+) -> None:
+    """Optionally annotate scatter points with subject ids (off by default for de-identified figures)."""
+    if not show_subject_labels:
+        return
+    for _, row in df.iterrows():
+        ax.annotate(
+            row['subject_id'],
+            (row[x_col], row[y_col]),
+            textcoords="offset points",
+            xytext=(6, 6),
+            fontsize=7,
+            fontweight='bold',
+            color=row['point_color'],
+        )
+
+
+def _add_correctness_marks(ax, df: pd.DataFrame, x_col: str, y_col: str, fontsize: int = 11) -> None:
+    """
+    Draw a small green tick (correctly categorized) or red X (mis-categorized) next
+    to each point in `df`, offset from the marker. No-op for rows where `correct` is
+    None (no ground truth available).
+    """
+    for _, row in df.iterrows():
+        if row['correct'] is None:
+            continue
+        symbol = '✓' if row['correct'] else '✗'
+        color = _CORRECT_MARK_COLOR if row['correct'] else _INCORRECT_MARK_COLOR
+        ax.annotate(symbol, (row[x_col], row[y_col]), textcoords="offset points",
+                    xytext=(-9, -9), fontsize=fontsize, fontweight='bold', color=color,
+                    ha='center', va='center', zorder=6, family='DejaVu Sans')
+
+
+def _class_legend_handles(positive_ids: Optional[List[str]]):
+    """Legend handles for the class-color + correctness scheme, for plots that use it."""
+    from matplotlib.lines import Line2D
+    handles = []
+    if positive_ids is not None:
+        handles.append(Line2D([0], [0], marker='o', color='w', label='Test (pathological)',
+                               markerfacecolor=_CLASS_POSITIVE_COLOR, markeredgecolor='white', markersize=9))
+        handles.append(Line2D([0], [0], marker='o', color='w', label='Test (negative)',
+                               markerfacecolor=_CLASS_NEGATIVE_COLOR, markeredgecolor='white', markersize=9))
+        handles.append(Line2D([0], [0], marker='$\\checkmark$', color='w', label='Correctly categorized',
+                               markerfacecolor=_CORRECT_MARK_COLOR, markeredgecolor=_CORRECT_MARK_COLOR, markersize=10))
+        handles.append(Line2D([0], [0], marker='x', color='w', label='Mis-categorized',
+                               markerfacecolor=_INCORRECT_MARK_COLOR, markeredgecolor=_INCORRECT_MARK_COLOR, markersize=10))
+    else:
+        handles.append(Line2D([0], [0], marker='o', color='w', label='Test (flagged)',
+                               markerfacecolor=_CLASS_POSITIVE_COLOR, markeredgecolor='white', markersize=9))
+        handles.append(Line2D([0], [0], marker='o', color='w', label='Test (normal)',
+                               markerfacecolor=_CLASS_NEGATIVE_COLOR, markeredgecolor='white', markersize=9))
+    return handles
+
+
+def _legend_with_class_handles(ax, positive_ids: Optional[List[str]], **legend_kwargs) -> None:
+    """Draw `ax`'s legend with the class-color/correctness handles appended to whatever
+    `ax.plot`/`fill_between` labels were already set."""
+    handles, labels = ax.get_legend_handles_labels()
+    class_handles = _class_legend_handles(positive_ids)
+    handles += class_handles
+    labels += [h.get_label() for h in class_handles]
+    ax.legend(handles=handles, labels=labels, **legend_kwargs)
+
+
+def plot_anomaly_residual_band(cohort: CohortFeatureContainer,
+                                detector: 'AnomalyDetector',
+                                flag_result: pd.DataFrame,
+                                structure: Optional[str] = None,
+                                hemisphere: Optional[str] = None,
+                                feature: Optional[str] = None,
+                                scan_type: Optional[str] = None,
+                                reduction: str = 'mean',
+                                positive_ids: Optional[List[str]] = None,
+                                show_subject_labels: bool = False,
+                                figsize: Tuple[int, int] = (12, 8)) -> plt.Figure:
+    """
+    Residual Z-Score Anomaly Plot.
+
+    Fitted reference curve with its empirical confidence band, reference subjects
+    in light gray. If `positive_ids` (ground-truth pathological subject ids) is
+    given, test subjects are colored by their true class - orange for pathological,
+    light blue for negative - with a green tick/red X marking whether the flagger's
+    `is_anomalous` call matches that ground truth. Without `positive_ids`, falls
+    back to coloring purely by `is_anomalous` (orange flagged / light blue normal).
+    """
+    from .anomaly import ResidualZScoreFlagger
+
+    flagger = detector.last_method
+    if not isinstance(flagger, ResidualZScoreFlagger):
+        raise ValidationError("plot_anomaly_residual_band requires a ResidualZScoreFlagger result")
+
+    fig, ax = plt.subplots(figsize=figsize)
+
+    if scan_type != "fetal":
+        _add_birth_line(ax)
+
+    ref_ages, ref_values = detector.reference_ages, detector.reference_values
+    age_min = float(np.min(np.concatenate([ref_ages, flag_result['scan_age'].to_numpy()])))
+    age_max = float(np.max(np.concatenate([ref_ages, flag_result['scan_age'].to_numpy()])))
+    age_grid = np.linspace(age_min, age_max, 100)
+
+    predictions = flagger.fitted_model.predict(age_grid)
+    lower, upper = flagger.get_band(age_grid)
+
+    ax.fill_between(age_grid, lower, upper, color='#2E86AB', alpha=0.15,
+                     label=f'±{flagger.z_band:.2f}σ band', zorder=1)
+    ax.plot(age_grid, predictions, color='#2E86AB', linewidth=3, alpha=0.9,
+            label='Reference curve', zorder=2)
+
+    ax.scatter(ref_ages, ref_values, alpha=0.5, s=40, color='#95A5A6',
+               edgecolors='white', linewidth=0.5, label='Reference subjects', zorder=3)
+
+    data = _split_by_class(flag_result, positive_ids)
+    ax.scatter(data['scan_age'], data['value'], alpha=0.85, s=80,
+               color=data['point_color'], edgecolors='white', linewidth=1, zorder=4)
+    _add_correctness_marks(ax, data, 'scan_age', 'value')
+    _annotate_subject_points(ax, data, 'scan_age', 'value', show_subject_labels=show_subject_labels)
+
+    ax.set_xlabel('Normalized Age (weeks)', fontweight='bold')
+    ax.set_ylabel(f'{feature or "Feature"} Value', fontweight='bold')
+
+    title_parts = ['Residual Z-Score Anomaly Detection'] + _title_parts_for(structure, hemisphere, feature, scan_type)
+    ax.set_title(' - '.join(title_parts), fontweight='bold', pad=20)
+
+    ax.text(0.02, 0.98, f'Threshold: |z| > {flagger.threshold:g}',
+            transform=ax.transAxes, fontsize=10, fontweight='bold',
+            bbox=dict(boxstyle='round,pad=0.3', facecolor='lightyellow', alpha=0.7),
+            verticalalignment='top')
+
+    _legend_with_class_handles(ax, positive_ids, frameon=True, fancybox=True, shadow=True, loc='best', fontsize=8)
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    return fig
+
+
+def plot_anomaly_quantile_bands(cohort: CohortFeatureContainer,
+                                 detector: 'AnomalyDetector',
+                                 flag_result: pd.DataFrame,
+                                 structure: Optional[str] = None,
+                                 hemisphere: Optional[str] = None,
+                                 feature: Optional[str] = None,
+                                 scan_type: Optional[str] = None,
+                                 reduction: str = 'mean',
+                                 positive_ids: Optional[List[str]] = None,
+                                 show_subject_labels: bool = False,
+                                 figsize: Tuple[int, int] = (12, 8)) -> plt.Figure:
+    """
+    Growth-Chart-Style Quantile Curve Anomaly Plot.
+
+    One fitted curve per requested quantile level (e.g. P10/P50/P90), reference
+    subjects in light gray. If `positive_ids` (ground-truth pathological subject
+    ids) is given, test subjects are colored by their true class - orange for
+    pathological, light blue for negative - with a green tick/red X marking whether
+    the flagger's `is_anomalous` call (outside the outermost quantile band) matches
+    that ground truth. Without `positive_ids`, falls back to coloring purely by
+    `is_anomalous`.
+    """
+    from .anomaly import QuantileCurveFlagger
+
+    flagger = detector.last_method
+    if not isinstance(flagger, QuantileCurveFlagger):
+        raise ValidationError("plot_anomaly_quantile_bands requires a QuantileCurveFlagger result")
+
+    fig, ax = plt.subplots(figsize=figsize)
+
+    if scan_type != "fetal":
+        _add_birth_line(ax)
+
+    ref_ages, ref_values = detector.reference_ages, detector.reference_values
+    age_min = float(np.min(np.concatenate([ref_ages, flag_result['scan_age'].to_numpy()])))
+    age_max = float(np.max(np.concatenate([ref_ages, flag_result['scan_age'].to_numpy()])))
+    age_grid = np.linspace(age_min, age_max, 100)
+
+    curves = flagger.get_all_curves(age_grid)
+    quantile_colors = sns.color_palette("viridis", len(curves))
+
+    sorted_quantiles = sorted(curves.keys())
+    lowest_q, highest_q = sorted_quantiles[0], sorted_quantiles[-1]
+    ax.fill_between(age_grid, curves[lowest_q], curves[highest_q], color='#2E86AB',
+                     alpha=0.12, label=f'P{lowest_q:g}-P{highest_q:g} band', zorder=1)
+
+    for color, q in zip(quantile_colors, sorted_quantiles):
+        ax.plot(age_grid, curves[q], color=color, linewidth=2.5, alpha=0.9,
+                label=f'P{q:g}', zorder=2)
+
+    ax.scatter(ref_ages, ref_values, alpha=0.5, s=40, color='#95A5A6',
+               edgecolors='white', linewidth=0.5, label='Reference subjects', zorder=3)
+
+    data = _split_by_class(flag_result, positive_ids)
+    ax.scatter(data['scan_age'], data['value'], alpha=0.85, s=80,
+               color=data['point_color'], edgecolors='white', linewidth=1, zorder=4)
+    _add_correctness_marks(ax, data, 'scan_age', 'value')
+    _annotate_subject_points(ax, data, 'scan_age', 'value', show_subject_labels=show_subject_labels)
+
+    ax.set_xlabel('Normalized Age (weeks)', fontweight='bold')
+    ax.set_ylabel(f'{feature or "Feature"} Value', fontweight='bold')
+
+    title_parts = ['Quantile Curve Anomaly Detection'] + _title_parts_for(structure, hemisphere, feature, scan_type)
+    ax.set_title(' - '.join(title_parts), fontweight='bold', pad=20)
+
+    _legend_with_class_handles(ax, positive_ids, frameon=True, fancybox=True, shadow=True, loc='best', fontsize=8)
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    return fig
+
+
+def plot_anomaly_mad_comparison(cohort: CohortFeatureContainer,
+                                 flag_result: pd.DataFrame,
+                                 structure: Optional[str] = None,
+                                 hemisphere: Optional[str] = None,
+                                 feature: Optional[str] = None,
+                                 scan_type: Optional[str] = None,
+                                 age_bin_width: float = 8.0,
+                                 positive_ids: Optional[List[str]] = None,
+                                 show_subject_labels: bool = False,
+                                 figsize: Tuple[int, int] = (12, 8)) -> plt.Figure:
+    """
+    MAD Cross-Sectional Anomaly Plot.
+
+    Scatter of test subjects (age vs. value); vertical dashed lines mark age-bin
+    edges, since the underlying technique compares each subject only to others in
+    the same bin (see MADCrossSectionalFlagger) and there is no continuous fitted
+    trajectory to draw. If `positive_ids` (ground-truth pathological subject ids)
+    is given, points are colored by true class - orange for pathological, light
+    blue for negative - with a green tick/red X marking whether `is_anomalous`
+    matches that ground truth. Without `positive_ids`, falls back to coloring
+    purely by `is_anomalous`.
+    """
+    fig, ax = plt.subplots(figsize=figsize)
+
+    if scan_type != "fetal":
+        _add_birth_line(ax)
+
+    data = _split_by_class(flag_result, positive_ids)
+    data['_age_bin'] = (data['scan_age'] // age_bin_width) * age_bin_width
+    for bin_edge in sorted(data['_age_bin'].unique())[1:]:
+        ax.axvline(x=bin_edge, color='#BDC3C7', linestyle=':', alpha=0.6, linewidth=1, zorder=1)
+
+    ax.scatter(data['scan_age'], data['value'], alpha=0.85, s=80,
+               color=data['point_color'], edgecolors='white', linewidth=1, zorder=4)
+    _add_correctness_marks(ax, data, 'scan_age', 'value')
+    _annotate_subject_points(ax, data, 'scan_age', 'value', show_subject_labels=show_subject_labels)
+
+    ax.set_xlabel('Normalized Age (weeks)', fontweight='bold')
+    ax.set_ylabel(f'{feature or "Feature"} Value', fontweight='bold')
+
+    title_parts = ['MAD Cross-Sectional Anomaly Detection'] + _title_parts_for(structure, hemisphere, feature, scan_type)
+    ax.set_title(' - '.join(title_parts), fontweight='bold', pad=20)
+
+    n_flagged = int(data['is_anomalous'].sum())
+    ax.text(0.02, 0.98, f'{n_flagged}/{len(data)} flagged',
+            transform=ax.transAxes, fontsize=10, fontweight='bold',
+            bbox=dict(boxstyle='round,pad=0.3', facecolor='lightyellow', alpha=0.7),
+            verticalalignment='top')
+
+    _legend_with_class_handles(ax, positive_ids, frameon=True, fancybox=True, shadow=True, loc='best', fontsize=8)
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    return fig
+
+
+def plot_anomaly_distribution_shape(cohort: CohortFeatureContainer,
+                                     detector: 'AnomalyDetector',
+                                     flag_result: pd.DataFrame,
+                                     structure: Optional[str] = None,
+                                     hemisphere: Optional[str] = None,
+                                     feature: Optional[str] = None,
+                                     scan_type: Optional[str] = None,
+                                     positive_ids: Optional[List[str]] = None,
+                                     show_subject_labels: bool = False,
+                                     figsize: Tuple[int, int] = (14, 6)) -> plt.Figure:
+    """
+    Distribution-Shape Anomaly Plot.
+
+    Two panels - skewness vs. age and robust dispersion vs. age - each with its own
+    fitted reference curve and confidence band, reference subjects in light gray.
+    If `positive_ids` (ground-truth pathological subject ids) is given, test
+    subjects are colored by their true class - orange for pathological, light blue
+    for negative - with a green tick/red X marking whether the flagger's
+    `is_anomalous` call (max of the two panels' |z-scores|) matches that ground
+    truth. Without `positive_ids`, falls back to coloring purely by `is_anomalous`.
+    """
+    from .anomaly import DistributionShapeFlagger
+
+    flagger = detector.last_method
+    if not isinstance(flagger, DistributionShapeFlagger):
+        raise ValidationError("plot_anomaly_distribution_shape requires a DistributionShapeFlagger result")
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=figsize)
+
+    ref_ages = detector.reference_ages
+    age_min = float(np.min(np.concatenate([ref_ages, flag_result['scan_age'].to_numpy()])))
+    age_max = float(np.max(np.concatenate([ref_ages, flag_result['scan_age'].to_numpy()])))
+    age_grid = np.linspace(age_min, age_max, 100)
+
+    data = _split_by_class(flag_result, positive_ids)
+
+    panel_specs = [
+        (ax1, 'Skewness', flagger.reference_skewness, flagger._skewness_curve, 'skewness', 'skewness_zscore'),
+        (ax2, 'Dispersion (MAD/|median|)', flagger.reference_dispersion, flagger._dispersion_curve,
+         'dispersion', 'dispersion_zscore'),
+    ]
+
+    for ax, label, ref_stat, curve, value_col, zscore_col in panel_specs:
+        predictions = curve.fitted_model.predict(age_grid)
+        lower, upper = curve.band(age_grid)
+
+        ax.fill_between(age_grid, lower, upper, color='#2E86AB', alpha=0.15, label='±1.96σ band', zorder=1)
+        ax.plot(age_grid, predictions, color='#2E86AB', linewidth=3, alpha=0.9, label='Reference curve', zorder=2)
+        ax.scatter(ref_ages, ref_stat, alpha=0.5, s=40, color='#95A5A6',
+                   edgecolors='white', linewidth=0.5, label='Reference subjects', zorder=3)
+
+        ax.scatter(data['scan_age'], data[value_col], alpha=0.85, s=80,
+                   color=data['point_color'], edgecolors='white', linewidth=1, zorder=4)
+        _add_correctness_marks(ax, data, 'scan_age', value_col, fontsize=9)
+        _annotate_subject_points(
+            ax, data, 'scan_age', value_col, show_subject_labels=show_subject_labels
+        )
+
+        ax.set_xlabel('Normalized Age (weeks)', fontweight='bold')
+        ax.set_ylabel(label, fontweight='bold')
+        ax.set_title(label, fontweight='bold')
+        ax.grid(True, alpha=0.3)
+
+    title_parts = ['Distribution-Shape Anomaly Detection'] + _title_parts_for(structure, hemisphere, feature, scan_type)
+    fig.suptitle(' - '.join(title_parts), fontweight='bold', y=1.02)
+
+    _legend_with_class_handles(ax1, positive_ids, frameon=True, fancybox=True, shadow=True, loc='best', fontsize=8)
+    plt.tight_layout()
+    return fig
+
+
+def plot_anomaly_mahalanobis(detector: 'MultivariateAnomalyDetector',
+                              flag_result: pd.DataFrame,
+                              show_subject_labels: bool = False,
+                              figsize: Tuple[int, int] = (12, 8)) -> plt.Figure:
+    """
+    Multivariate (Mahalanobis) Anomaly Plot.
+
+    Per-subject Mahalanobis distance (d²) against the reference covariance, sorted
+    ascending, with a chi-squared-derived significance threshold line. There is no
+    continuous trajectory to draw (the covariance lives in a >2D residual space), so
+    this mirrors the MAD cross-sectional plot's bar/scatter style rather than a curve.
+    """
+    from scipy.stats import chi2
+
+    fig, ax = plt.subplots(figsize=figsize)
+
+    data = flag_result.sort_values('mahalanobis_d2').reset_index(drop=True)
+    p = len(detector.dimension_labels)
+    threshold_d2 = float(chi2.ppf(1 - 0.05, df=p))  # default chi2_p threshold for the reference line
+
+    colors = ['#E74C3C' if anomalous else '#3498DB' for anomalous in data['is_anomalous']]
+    ax.bar(range(len(data)), data['mahalanobis_d2'], color=colors, alpha=0.85,
+           edgecolor='white', linewidth=1)
+
+    ax.axhline(y=threshold_d2, color='black', linestyle='--', alpha=0.6, linewidth=1.5,
+               label=f'χ² threshold (p={p}, α=0.05)')
+
+    ax.set_xticks(range(len(data)))
+    if show_subject_labels:
+        ax.set_xticklabels(data['subject_id'], rotation=45, ha='right', fontsize=8)
+    else:
+        ax.set_xticklabels([])
+    ax.set_ylabel('Mahalanobis d²', fontweight='bold')
+    ax.set_xlabel('Subject', fontweight='bold')
+
+    dims_label = ", ".join(detector.dimension_labels)
+    ax.set_title(f'Multivariate Anomaly Detection (Mahalanobis)\nDimensions: {dims_label}',
+                 fontweight='bold', pad=20, fontsize=10)
+
+    n_flagged = int(data['is_anomalous'].sum())
+    ax.text(0.02, 0.98, f'{n_flagged}/{len(data)} flagged',
+            transform=ax.transAxes, fontsize=10, fontweight='bold',
+            bbox=dict(boxstyle='round,pad=0.3', facecolor='lightyellow', alpha=0.7),
+            verticalalignment='top')
+
+    ax.legend(frameon=True, fancybox=True, shadow=True, loc='best')
+    ax.grid(True, alpha=0.3, axis='y')
+    plt.tight_layout()
     return fig

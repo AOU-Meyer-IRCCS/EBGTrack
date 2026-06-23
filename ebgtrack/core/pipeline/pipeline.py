@@ -459,37 +459,6 @@ class Pipeline:
                     break
         
         return results
-        
-
-    def get_step_by_name(self, name: str) -> Optional[PipelineStep]:
-        """Get a step by its name."""
-        for step in self.steps:
-            if step.name == name:
-                return step
-        return None
-        
-    def validate(self) -> List[str]:
-        """Validate the pipeline configuration and return any issues."""
-        issues = []
-        
-        # Check for duplicate step names
-        step_names = [step.name for step in self.steps]
-        if len(step_names) != len(set(step_names)):
-            issues.append("Duplicate step names found")
-            
-        # Check that all dependencies exist
-        for step_name, deps in self.dependencies.items():
-            for dep in deps:
-                if dep not in step_names:
-                    issues.append(f"Step '{step_name}' depends on non-existent step '{dep}'")
-        
-        # Check for circular dependencies (this will raise if found)
-        try:
-            self.get_execution_order()
-        except ValueError as e:
-            issues.append(str(e))
-            
-        return issues
 
     def get_step_by_name(self, name: str) -> Optional[PipelineStep]:
         """Get a step by its name."""

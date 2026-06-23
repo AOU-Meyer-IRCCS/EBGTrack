@@ -15,13 +15,6 @@ from .pipeline_helper import missing_required_inputs, flatten_outputs
 from ...utils.print_utils import *
 
 
-def is_allowed_analysis_external_start_step(step) -> bool:
-    if TYPE_CHECKING:
-        from .pipeline import PipelineStep
-        if not isinstance(step, PipelineStep):
-            raise ValueError("step must be an instance of PipelineStep")
-    return getattr(step, "allowed_as_analysis_start_step", False)
-
 class InputSequencesStep(PipelineStep):
     """
     Input sequences step - represents the initial input data.
@@ -231,17 +224,17 @@ class SRRStep(ConditionalStep):
 
 
 class BrainMaskExtractionStep(PipelineStep):
-    """Brain mask extraction step - scan type agnostic."""
-    
+    """SVRTK bounti BET on SRR — same Docker as segmentation (*-mask-bet-1.nii.gz)."""
+
     STEP_NAME = "brain_mask"
-    allowed_as_analysis_start_step = False
-    
-    def __init__(self, method: str = "auto", dilate_iterations: int = 5, force: bool = False, **kwargs):
+    allowed_as_analysis_start_step = True
+
+    def __init__(self, method: str = "auto", dilate_iterations: int = 0, force: bool = False, **kwargs):
         super().__init__(self.STEP_NAME, "Brain Mask Extraction", output_folder=self.STEP_NAME, **kwargs)
         self.method = method
         self.dilate_iterations = dilate_iterations
         self.force = force
-        
+
     @classmethod
     def get_input_requirements(cls) -> List[InputRequirement]:
         return [
@@ -250,119 +243,86 @@ class BrainMaskExtractionStep(PipelineStep):
                 file_pattern="*.nii.gz",
                 source_step=SRRStep.STEP_NAME,
                 source_folder=SRRStep.STEP_NAME,
-                description="Reconstructed brain volume from SRR",
+                description="Reconstructed SRR volume",
                 required=True,
                 min_files=1,
-                max_files=1
-            )
+                max_files=1,
+            ),
         ]
-    
+
     @classmethod
     def get_output_requirements(cls) -> List[OutputRequirement]:
-        """Define outputs for brain mask extraction."""
         return [
             OutputRequirement(
                 name="brain_mask",
+                file_pattern="*-mask-bet-1.nii.gz",
+                description="SVRTK bounti BET mask",
+                is_primary=True,
+            ),
+            OutputRequirement(
+                name="brain_mask_legacy",
                 file_pattern="*_mask.nii.gz",
-                description="Extracted brain mask",
-                is_primary=True
-            )
+                exclude_pattern="*_predicted_mask.nii.gz",
+                description="Legacy mask (hd-bet / fetal-bet)",
+                is_primary=False,
+            ),
         ]
-        
+
     def execute(self, output_dir: str, requirements: List[InputRequirement]) -> StepResult:
-        """Execute brain mask extraction using existing extraction module."""
         try:
-            from ...reconstruction.extraction import binarize_mask, extract_brain_mask
-            
-            # Get configuration from pipeline
+            from ...reconstruction.extraction import extract_brain_mask
+
             scan_type = self.get_pipeline_config("scan_type", "fetal")
-            needs_reconstruction = self.get_pipeline_config("needs_reconstruction", True)
-            
-            missing_files = missing_required_inputs(requirements)
-            if missing_files:
-                return StepResult(
-                    success=False,
-                    outputs={},
-                    metadata={},
-                    error_message=f"Missing input files for brain mask extraction: {missing_files}"
-                )
+            method = self.method
+            if method == "auto":
+                method = "svrtk-bet" if scan_type == "fetal" else "hd-bet"
 
-            input_files: List[str] = []
+            srr_file = None
             for req in requirements:
-                if req.found and req.name == "brain_srr" and req.found_files:
-                    input_files.extend(req.found_files)
+                if req.found and req.found_files and req.name == "brain_srr":
+                    srr_file = req.found_files[0]
 
-            if not input_files:
+            if not srr_file:
                 return StepResult(
                     success=False,
                     outputs={},
                     metadata={},
-                    error_message="No input files found for brain mask extraction"
+                    error_message="No SRR volume found for brain mask extraction",
                 )
-            
-            # Check if preprocessing masks exist and can be reused
-            if not needs_reconstruction and not self.force:
-                # Try to find preprocessing masks
-                preprocessing_mask_dir = output_dir.replace("/brain_mask", "/preprocessing/brain_mask")
-                if os.path.exists(preprocessing_mask_dir):
-                    import glob
-                    preprocessing_masks = glob.glob(os.path.join(preprocessing_mask_dir, "*_mask.nii.gz"))
-                    if preprocessing_masks:
-                        print_progress(f"Found {len(preprocessing_masks)} preprocessing masks, copying them instead of regenerating...")
-                        os.makedirs(output_dir, exist_ok=True)
-                        for mask_file in preprocessing_masks:
-                            shutil.copy(mask_file, output_dir)
-                            print_file(f"Copied {os.path.basename(mask_file)} from preprocessing")
-                        
-                        outputs_dict = self.__class__.find_outputs(output_dir)
-                        outputs = flatten_outputs(outputs_dict)
-                        
-                        return StepResult(
-                            success=True,
-                            outputs=outputs,
-                            metadata={"method": "copied_from_preprocessing", "scan_type": scan_type}
-                        )
-            
-            # Generate masks using scan_type-specific method
-            if scan_type == "fetal":
-                success = binarize_mask(
-                    input_files=input_files,
-                    output_dir=output_dir,
-                    overwrite=self.force
-                )
-            else:  # neonatal
-                success = extract_brain_mask(
-                    input_files=input_files,
-                    output_dir=output_dir,
-                    method="hd-bet",
-                    dilate_iterations=self.dilate_iterations,
-                    overwrite=self.force
-                )
-            
-            if success:
-                # Find output files using class method
-                outputs_dict = self.__class__.find_outputs(output_dir)
-                outputs = flatten_outputs(outputs_dict)
-                
-                return StepResult(
-                    success=True,
-                    outputs=outputs,
-                    metadata={"method": self.method, "scan_type": scan_type}
-                )
-            else:
+
+            extraction_kwargs: Dict[str, Any] = {}
+            if method == "fetal-bet":
+                extraction_kwargs["n_gpu"] = 2
+
+            mask_files = extract_brain_mask(
+                input_files=[srr_file],
+                output_dir=output_dir,
+                method=method,
+                dilate_iterations=self.dilate_iterations,
+                overwrite=self.force,
+                **extraction_kwargs,
+            )
+
+            if not mask_files:
                 return StepResult(
                     success=False,
                     outputs={},
                     metadata={},
-                    error_message="Brain mask extraction failed"
+                    error_message="Brain mask extraction failed",
                 )
-                
+
+            outputs_dict = self.__class__.find_outputs(output_dir)
+            return StepResult(
+                success=True,
+                outputs=flatten_outputs(outputs_dict),
+                metadata={"method": method, "scan_type": scan_type},
+            )
         except Exception as e:
             return StepResult(
                 success=False,
                 outputs={},
                 metadata={},
-                error_message=f"Brain mask extraction error: {str(e)}"
+                error_message=f"Brain mask extraction error: {str(e)}",
             )
 
 
@@ -390,15 +350,28 @@ class BrainVolumeExtractionStep(PipelineStep):
                 max_files=1
             ),
             InputRequirement(
+                name="brain_mask_bet",
+                file_pattern="*-mask-bet-1.nii.gz",
+                source_step=BrainMaskExtractionStep.STEP_NAME,
+                source_folder=BrainMaskExtractionStep.STEP_NAME,
+                description="SVRTK BET mask",
+                required=False,
+                min_files=1,
+                max_files=1,
+            ),
+            InputRequirement(
                 name="brain_mask",
                 file_pattern="*_mask.nii.gz",
+                exclude_pattern="*_predicted_mask.nii.gz",
                 source_step=BrainMaskExtractionStep.STEP_NAME,
                 source_folder=BrainMaskExtractionStep.STEP_NAME,
                 description="Brain mask to apply",
-                required=True
-            )
+                required=False,
+                min_files=1,
+                max_files=1,
+            ),
         ]
-    
+
     @classmethod
     def get_output_requirements(cls) -> List[OutputRequirement]:
         """Define outputs for brain volume extraction."""
@@ -412,14 +385,12 @@ class BrainVolumeExtractionStep(PipelineStep):
         ]
         
     def execute(self, output_dir: str, requirements: List[InputRequirement]) -> StepResult:
-        """Execute brain volume extraction by applying mask."""
+        """Apply brain mask to SRR and write skull-stripped *_brain.nii.gz."""
         try:
             import nibabel as nib
             from ...utils.io import load_nifti
             
-            # Get configuration from pipeline
             scan_type = self.get_pipeline_config("scan_type", "fetal")
-            needs_reconstruction = self.get_pipeline_config("needs_reconstruction", True)
             
             missing_files = missing_required_inputs(requirements)
             if missing_files:
@@ -433,63 +404,34 @@ class BrainVolumeExtractionStep(PipelineStep):
             input_file = None
             mask_file = None
             for req in requirements:
-                if req.found and req.found_files:
-                    if req.name == "brain_srr":
-                        input_file = req.found_files[0]
-                    elif req.name == "brain_mask":
-                        mask_file = req.found_files[0]
+                if not req.found or not req.found_files:
+                    continue
+                if req.name == "brain_srr":
+                    input_file = req.found_files[0]
+                elif req.name == "brain_mask_bet" and mask_file is None:
+                    mask_file = req.found_files[0]
+                elif req.name == "brain_mask" and mask_file is None:
+                    mask_file = req.found_files[0]
 
             if not input_file or not mask_file:
                 return StepResult(
                     success=False,
                     outputs={},
                     metadata={},
-                    error_message="Missing required brain volume or mask file"
+                    error_message="SRR volume and brain mask are required for skull stripping",
                 )
-            
-            # Check if preprocessing brain extraction exists and can be reused
-            if not needs_reconstruction and not self.force:
-                preprocessing_brain_dir = output_dir.replace("/brain_extraction", "/preprocessing/brain_extraction")
-                if os.path.exists(preprocessing_brain_dir):
-                    import glob
-                    preprocessing_brains = glob.glob(os.path.join(preprocessing_brain_dir, "*_brain.nii.gz"))
-                    if preprocessing_brains:
-                        print_progress(f"Found {len(preprocessing_brains)} preprocessing brain volumes, copying them instead of regenerating...")
-                        os.makedirs(output_dir, exist_ok=True)
-                        for brain_file in preprocessing_brains:
-                            shutil.copy(brain_file, output_dir)
-                            print_file(f"Copied {os.path.basename(brain_file)} from preprocessing")
-                        
-                        outputs_dict = self.__class__.find_outputs(output_dir)
-                        outputs = flatten_outputs(outputs_dict)
-                        
-                        return StepResult(
-                            success=True,
-                            outputs=outputs,
-                            metadata={"method": "copied_from_preprocessing", "scan_type": scan_type}
-                        )
-            
-            # Apply mask to volume
-            print_progress(f"Applying mask to brain volume...")
+
             os.makedirs(output_dir, exist_ok=True)
-            
-            # Get base name from input file
-            base_name = Path(Path(input_file).stem).stem  # Remove .nii.gz
+            base_name = Path(Path(input_file).stem).stem
             output_file = os.path.join(output_dir, f"{base_name}_brain.nii.gz")
-            
-            # Load volume and mask
+
+            print_progress("Applying brain mask to SRR volume...")
             volume_data, volume_img = load_nifti(input_file)
-            mask_data, mask_img = load_nifti(mask_file)
-            
-            # Apply mask (element-wise multiplication)
+            mask_data, _ = load_nifti(mask_file)
             brain_data = volume_data * (mask_data > 0)
-            
-            # Create new image with extracted brain
             brain_img = nib.Nifti1Image(brain_data, volume_img.affine, volume_img.header)
-            
-            # Save
             nib.save(brain_img, output_file)
-            print_file(f"Saved extracted brain to: {output_file}")
+            print_file(f"Saved skull-stripped brain to: {output_file}")
             
             outputs_dict = self.__class__.find_outputs(output_dir)
             outputs = flatten_outputs(outputs_dict)
@@ -509,6 +451,268 @@ class BrainVolumeExtractionStep(PipelineStep):
             )
 
 
+class AtlasRegistrationStep(ConditionalStep):
+    """Register the reconstructed volume to the age-matched atlas template."""
+
+    STEP_NAME = "atlas_registration"
+    allowed_as_analysis_start_step = True
+
+    def __init__(
+        self,
+        transform_type: str = "Affine",
+        aff_metric: str = "mattes",
+        use_laplacian_boundary: bool = True,
+        registration_mask_dilate_iterations: int = 2,
+        skip: bool = False,
+        **kwargs,
+    ):
+        super().__init__(self.STEP_NAME, "Atlas Registration", output_folder=self.STEP_NAME, **kwargs)
+        self.transform_type = transform_type
+        self.aff_metric = aff_metric
+        self.use_laplacian_boundary = use_laplacian_boundary
+        self.registration_mask_dilate_iterations = registration_mask_dilate_iterations
+        self.skip = skip
+
+    def should_execute(self) -> bool:
+        """Only run if not skipped."""
+        return not self.skip
+
+    @classmethod
+    def get_input_requirements(cls) -> List[InputRequirement]:
+        return [
+            InputRequirement(
+                name="brain_srr",
+                file_pattern="*.nii.gz",
+                source_step=SRRStep.STEP_NAME,
+                source_folder=SRRStep.STEP_NAME,
+                description="Full SRR volume (moving image when not skull-stripped)",
+                required=False,
+                min_files=1,
+                max_files=1,
+            ),
+            InputRequirement(
+                name="brain_extraction",
+                file_pattern="*_brain.nii.gz",
+                source_step=BrainVolumeExtractionStep.STEP_NAME,
+                source_folder=BrainVolumeExtractionStep.STEP_NAME,
+                description="Skull-stripped brain volume (neonatal / optional)",
+                required=False,
+                min_files=1,
+                max_files=1,
+            ),
+            InputRequirement(
+                name="brain_mask_bet",
+                file_pattern="*-mask-bet-1.nii.gz",
+                source_step=BrainMaskExtractionStep.STEP_NAME,
+                source_folder=BrainMaskExtractionStep.STEP_NAME,
+                description="SVRTK BET mask (registration metric only)",
+                required=False,
+                min_files=1,
+                max_files=1,
+            ),
+            InputRequirement(
+                name="brain_mask",
+                file_pattern="*_mask.nii.gz",
+                exclude_pattern="*_predicted_mask.nii.gz",
+                source_step=BrainMaskExtractionStep.STEP_NAME,
+                source_folder=BrainMaskExtractionStep.STEP_NAME,
+                description="Brain mask for registration metric",
+                required=False,
+                min_files=1,
+                max_files=1,
+            ),
+        ]
+
+    @classmethod
+    def get_output_requirements(cls) -> List[OutputRequirement]:
+        """Define what this step produces."""
+        return [
+            OutputRequirement(
+                name="atlas_registered_volume",
+                file_pattern="*_atlas.nii.gz",
+                description="SRR volume registered to the age-matched atlas",
+                is_primary=True,
+                min_files=1
+            ),
+            OutputRequirement(
+                name="atlas_registered_mask",
+                file_pattern="*_atlas_mask.nii.gz",
+                description="Brain mask in atlas space, re-derived from the registered volume",
+                is_primary=False,
+                min_files=1
+            )
+        ]
+
+    def execute(self, output_dir: str, requirements: List[InputRequirement]) -> StepResult:
+        """Execute atlas registration using the closest age-matched atlas template."""
+        try:
+            from ...reconstruction.registration import register_to_atlas
+            from ...configs.configuration import get_atlas_dir
+
+            scan_type = self.get_pipeline_config("scan_type", "fetal")
+            age = self.get_pipeline_config("age")
+
+            if age is None:
+                return StepResult(
+                    success=False,
+                    outputs={},
+                    metadata={},
+                    error_message="Pipeline config has no 'age' set; cannot select an age-matched atlas"
+                )
+
+            atlas_dir = get_atlas_dir(scan_type)
+            if not atlas_dir:
+                return StepResult(
+                    success=False,
+                    outputs={},
+                    metadata={},
+                    error_message=(
+                        f"No atlas directory configured for scan_type='{scan_type}'. "
+                        "Set one with ebgtrack.set_atlas_dir(path, scan_type)."
+                    )
+                )
+
+            missing_files = missing_required_inputs(requirements)
+            if missing_files:
+                return StepResult(
+                    success=False,
+                    outputs={},
+                    metadata={},
+                    error_message=f"Missing input files for atlas registration: {missing_files}"
+                )
+
+            srr_file = None
+            input_file = None
+            mask_file = None
+            for req in requirements:
+                if not req.found or not req.found_files:
+                    continue
+                if req.name == "brain_srr":
+                    srr_file = req.found_files[0]
+                elif req.name == "brain_extraction" and input_file is None:
+                    input_file = req.found_files[0]
+                elif req.name == "brain_mask_bet" and mask_file is None:
+                    mask_file = req.found_files[0]
+                elif req.name == "brain_mask" and mask_file is None:
+                    mask_file = req.found_files[0]
+            warp_source = srr_file or input_file
+            if not warp_source:
+                return StepResult(
+                    success=False,
+                    outputs={},
+                    metadata={},
+                    error_message="SRR or skull-stripped brain volume required for atlas registration",
+                )
+
+            mask_path_for_registration = mask_file
+            moving_path_for_registration = warp_source
+            moving_base = os.path.splitext(
+                os.path.splitext(os.path.basename(warp_source))[0]
+            )[0]
+
+            if mask_file and self.registration_mask_dilate_iterations > 0:
+                import nibabel as nib
+                import numpy as np
+                from scipy.ndimage import binary_dilation
+                from ...utils.io import load_nifti
+
+                mask_data, mask_img = load_nifti(mask_file)
+                dilated = binary_dilation(
+                    mask_data > 0,
+                    iterations=self.registration_mask_dilate_iterations,
+                ).astype(np.uint8)
+                mask_path_for_registration = os.path.join(
+                    output_dir, f"{moving_base}_registration_metric_mask.nii.gz"
+                )
+                nib.save(nib.Nifti1Image(dilated, mask_img.affine), mask_path_for_registration)
+                print_progress(
+                    f"Using dilated mask for registration metric "
+                    f"(+{self.registration_mask_dilate_iterations} vox)"
+                )
+
+            if mask_file:
+                import nibabel as nib
+                import numpy as np
+                from ...utils.io import load_nifti
+
+                volume_data, volume_img = load_nifti(warp_source)
+                metric_mask, _ = load_nifti(mask_path_for_registration or mask_file)
+                masked_volume = np.where(metric_mask > 0, volume_data, 0)
+                moving_path_for_registration = os.path.join(
+                    output_dir, f"{moving_base}_moving_masked.nii.gz"
+                )
+                nib.save(
+                    nib.Nifti1Image(masked_volume, volume_img.affine, volume_img.header),
+                    moving_path_for_registration,
+                )
+                print_progress(
+                    "Estimating transform from masked moving image; "
+                    f"output warp from full volume: {os.path.basename(warp_source)}"
+                )
+
+            print_progress(
+                f"Registering {moving_path_for_registration} to age-matched atlas "
+                f"(target age: {age:.1f}w, metric: {self.aff_metric}, "
+                f"laplacian boundary: {self.use_laplacian_boundary}, "
+                f"mask: {mask_path_for_registration or 'none'})"
+            )
+            success, output_file, atlas_age_weeks = register_to_atlas(
+                moving_path=moving_path_for_registration,
+                warp_moving_path=warp_source,
+                mask_warp_path=mask_file,
+                output_base_name=moving_base,
+                atlas_dir=atlas_dir,
+                target_age_weeks=age,
+                output_dir=output_dir,
+                transform_type=self.transform_type,
+                aff_metric=self.aff_metric,
+                use_laplacian_boundary=self.use_laplacian_boundary,
+                mask_path=mask_path_for_registration,
+            )
+
+            if success:
+                from ...reconstruction.extraction import binarize_mask
+                warped_mask_path = os.path.join(
+                    output_dir, f"{moving_base}_atlas_mask.nii.gz"
+                )
+                if not os.path.exists(warped_mask_path):
+                    binarize_mask(
+                        input_files=[output_file],
+                        output_dir=output_dir,
+                        dilate_iterations=0,
+                        overwrite=True,
+                    )
+
+                outputs_dict = self.__class__.find_outputs(output_dir)
+                outputs = flatten_outputs(outputs_dict)
+
+                return StepResult(
+                    success=True,
+                    outputs=outputs,
+                    metadata={
+                        "transform_type": self.transform_type,
+                        "aff_metric": self.aff_metric,
+                        "use_laplacian_boundary": self.use_laplacian_boundary,
+                        "target_age_weeks": age,
+                        "atlas_age_weeks": atlas_age_weeks,
+                    }
+                )
+            else:
+                return StepResult(
+                    success=False,
+                    outputs={},
+                    metadata={},
+                    error_message="Atlas registration failed"
+                )
+
+        except Exception as e:
+            return StepResult(
+                success=False,
+                outputs={},
+                metadata={},
+                error_message=f"Atlas registration error: {str(e)}"
+            )
+
 
 class SegmentationStep(PipelineStep):
     """Brain segmentation step with multiple methods."""
@@ -525,6 +729,8 @@ class SegmentationStep(PipelineStep):
                  svrtk_kwargs: Optional[Dict[str, Any]] = None,
                  bibsnet_kwargs: Optional[Dict[str, Any]] = None,
                  synthseg_kwargs: Optional[Dict[str, Any]] = None,
+                 segmentation_mask_dilate_iterations: int = 5,
+                 segmentation_mask_repair: bool = True,
                  **kwargs):
         super().__init__(self.STEP_NAME, "Brain Segmentation", output_folder=self.STEP_NAME, **kwargs)
         self.methods = methods or []       
@@ -536,28 +742,62 @@ class SegmentationStep(PipelineStep):
         self.svrtk_kwargs = svrtk_kwargs or {}
         self.bibsnet_kwargs = bibsnet_kwargs or {}
         self.synthseg_kwargs = synthseg_kwargs or {}
+        self.segmentation_mask_dilate_iterations = segmentation_mask_dilate_iterations
+        self.segmentation_mask_repair = segmentation_mask_repair
     
     @classmethod
     def get_input_requirements(cls) -> List[InputRequirement]:
         return [
             InputRequirement(
                 name="brain_image",
-                file_pattern="*_brain.nii.gz",
-                source_step=BrainVolumeExtractionStep.STEP_NAME,
-                source_folder=BrainVolumeExtractionStep.STEP_NAME,
-                description="Brain volume for segmentation",
+                file_pattern="*_atlas.nii.gz",
+                source_step=AtlasRegistrationStep.STEP_NAME,
+                source_folder=AtlasRegistrationStep.STEP_NAME,
+                description="Reconstructed brain volume registered to atlas",
                 required=True
             ),
             InputRequirement(
-                name="brain_mask",
-                file_pattern="*_mask.nii.gz",
-                source_step=BrainMaskExtractionStep.STEP_NAME,
-                source_folder=BrainMaskExtractionStep.STEP_NAME,
-                description="Brain mask for segmentation",
+                name="atlas_registration_mask",
+                file_pattern="*_atlas_mask.nii.gz",
+                source_step=AtlasRegistrationStep.STEP_NAME,
+                source_folder=AtlasRegistrationStep.STEP_NAME,
+                description="Warped BET mask in atlas space",
                 required=True
-            )
+            ),
         ]
-    
+
+    def _segmentation_mask_from_bet(self, bet_mask_file: str, output_dir: str) -> str:
+        """Repair and dilate the warped BET mask for TWAI/SVRTK input."""
+        import nibabel as nib
+        import numpy as np
+        from scipy.ndimage import binary_dilation, generate_binary_structure
+        from ...reconstruction.extraction import repair_brain_mask
+        from ...utils.io import load_nifti
+
+        mask_data, img = load_nifti(bet_mask_file)
+        mask_bool = mask_data > 0
+        if self.segmentation_mask_repair:
+            mask_bool = repair_brain_mask(mask_bool)
+            print_progress("Segmentation mask: applied BET gap repair")
+        if self.segmentation_mask_dilate_iterations > 0:
+            # Face+edge connectivity (18-neighborhood) dilates more permissively than default.
+            structure = generate_binary_structure(3, 2)
+            mask_bool = binary_dilation(
+                mask_bool,
+                structure=structure,
+                iterations=self.segmentation_mask_dilate_iterations,
+            )
+        mask_dir = os.path.join(output_dir, "_segmentation_masks")
+        os.makedirs(mask_dir, exist_ok=True)
+        mask_path = os.path.join(mask_dir, "bet_mask_dilated.nii.gz")
+        nib.save(nib.Nifti1Image(mask_bool.astype(np.uint8), img.affine, img.header), mask_path)
+        print_progress(
+            f"Segmentation mask: warped BET "
+            f"(repair={self.segmentation_mask_repair}, "
+            f"dilate={self.segmentation_mask_dilate_iterations}, connectivity=2) -> {mask_path}"
+        )
+        return mask_path
+
     @classmethod
     def get_output_requirements(cls) -> List[OutputRequirement]:
         return [
@@ -610,21 +850,31 @@ class SegmentationStep(PipelineStep):
                 )
 
             brain_file = None
-            mask_file = None
+            bet_mask_file = None
             for req in requirements:
-                if req.found and req.found_files:
-                    if req.name == "brain_image" and brain_file is None:
-                        brain_file = req.found_files[0]
-                    elif req.name == "brain_mask" and mask_file is None:
-                        mask_file = req.found_files[0]
+                if not req.found or not req.found_files:
+                    continue
+                if req.name == "brain_image":
+                    brain_file = req.found_files[0]
+                elif req.name == "atlas_registration_mask":
+                    bet_mask_file = req.found_files[0]
 
-            if not brain_file or not mask_file:
+            if not brain_file:
                 return StepResult(
                     success=False,
                     outputs={},
                     metadata={},
-                    error_message="Required brain image or mask not found"
+                    error_message="Required atlas-registered brain image not found"
                 )
+            if not bet_mask_file:
+                return StepResult(
+                    success=False,
+                    outputs={},
+                    metadata={},
+                    error_message="Required warped BET mask (*_atlas_mask.nii.gz) not found"
+                )
+
+            mask_file = self._segmentation_mask_from_bet(bet_mask_file, output_dir)
             
             # Run segmentation with method classes (not instances)
             print_progress(f"Performing segmentation with methods: {[method.__name__ for method in self.methods]}")

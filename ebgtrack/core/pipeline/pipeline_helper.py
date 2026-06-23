@@ -24,7 +24,8 @@ ALLOWED_ANALYSIS_EXTERNAL_START_STEPS = {
     "preprocessing_brain_mask",
     "preprocessing_brain_extraction",
     "preprocessing_cropping",
-    "preprocessing_registration",
+    # Core analysis pipeline step names (ebgtrack.core.pipeline.pipeline_steps)
+    "atlas_registration",
 }
 
 
@@ -32,9 +33,6 @@ def is_allowed_analysis_external_start_step(step_name: Optional[str]) -> bool:
     if not step_name:
         return False
     return str(step_name) in ALLOWED_ANALYSIS_EXTERNAL_START_STEPS
-
-
-
 
 
 def missing_required_inputs(requirements) -> List[str]:

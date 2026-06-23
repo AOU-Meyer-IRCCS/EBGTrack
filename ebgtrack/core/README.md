@@ -22,10 +22,21 @@ Core data structures for representing scans and their properties:
 ### `Pipeline` (`pipeline/`)
 Pipeline execution framework with modular design:
 -   **`pipeline.py`**: Abstract base classes for pipeline execution including `PipelineStep`, `DataRequirement`, and `StepResult`
--   **`pipeline_steps.py`**: Concrete implementations of processing steps (BiasCorrection, BrainExtraction, NiftyMIC, NeSVoR, TWAI, etc.)
+-   **`pipeline_steps.py`**: Concrete implementations of processing steps (SRR, AtlasRegistration, BrainExtraction, Segmentation, TWAI, etc.)
 -   **`pipeline_configs.py`**: Configuration classes for pipeline parameters
 -   **`pipeline_helper.py`**: Utility functions for pipeline execution
 -   **`requirements.py`**: Data requirement definitions for pipeline steps
+
+The standard fetal/neonatal analysis pipelines run `SRRStep` (super-resolution
+reconstruction), then skull-strip the reconstructed volume (`BrainMaskExtractionStep`
++ `BrainVolumeExtractionStep`, no mask dilation), and only then run
+`AtlasRegistrationStep`, which registers the skull-stripped volume to the
+age-matched atlas template using ANTsPyX. Registering before skull-stripping
+would fail/degrade against atlases that ship already skull-stripped (e.g. CRL).
+All subsequent steps (segmentation, surfaces, features) operate on the
+atlas-registered, skull-stripped volume. Atlas registration requires an atlas
+directory to be configured per scan type (see `ebgtrack.set_atlas_dir`);
+see [reconstruction/README.md](../reconstruction/README.md) for details.
 
 **Usage Example:**
 See `examples/02_pipelines.ipynb` for details on executing pipelines.

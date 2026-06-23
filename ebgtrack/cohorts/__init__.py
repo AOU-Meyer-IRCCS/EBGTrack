@@ -19,9 +19,9 @@ from .cohort import (
 
 from .status import (
     CohortStatusReport,
-    get_cohort_status_report,
-    get_cohort_volume_availability,
-    filter_subjects_by_volume_availability
+    create_cohort_status_report,
+    get_cohort_step_availability,
+    filter_subjects_by_step_availability,
 )
 
 # Unified filtering system
@@ -64,9 +64,9 @@ __all__ = [
     'delete_cohort',
     # Status reporting
     'CohortStatusReport',
-    'get_cohort_status_report',
-    'get_cohort_volume_availability',
-    'filter_subjects_by_volume_availability',
+    'create_cohort_status_report',
+    'get_cohort_step_availability',
+    'filter_subjects_by_step_availability',
     # Unified filtering system
     'FilterCondition',
     'FilterExpression',

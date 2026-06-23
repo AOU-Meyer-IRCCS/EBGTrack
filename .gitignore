@@ -53,3 +53,7 @@ htmlcov/
 *.nii
 *.nii.gz
 output_data/
+analysis/
+
+# Cached model weights extracted at runtime
+ebgtrack/resources/

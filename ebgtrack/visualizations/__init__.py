@@ -30,7 +30,6 @@ from .step_plots import (
     plot_bias_field_correction,
     plot_brain_extraction,
     plot_cropping,
-    plot_registration,
     plot_input_sequences,
 )
 
@@ -55,6 +54,5 @@ __all__ = [
     "plot_bias_field_correction",
     "plot_brain_extraction",
     "plot_cropping",
-    "plot_registration",
     "plot_input_sequences",
 ]

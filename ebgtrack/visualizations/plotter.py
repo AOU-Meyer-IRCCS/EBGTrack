@@ -21,13 +21,13 @@ from ..utils.exceptions import ValidationError
 
 # Import step classes to get their STEP_NAME constants
 from ..core.pipeline.pipeline_steps import (
-    InputSequencesStep, SRRStep, BrainMaskExtractionStep, 
-    BrainVolumeExtractionStep, SegmentationStep, StructuresDivisionStep,
+    InputSequencesStep, SRRStep, BrainMaskExtractionStep,
+    BrainVolumeExtractionStep, AtlasRegistrationStep, SegmentationStep, StructuresDivisionStep,
     SurfaceExtractionStep, CorticalFeaturesStep, SubcorticalFeaturesStep
 )
 from ..preprocessing.pipeline_steps import (
     BiasFieldCorrectionStep, PreprocessingBrainMaskExtractionStep,
-    PreprocessingBrainVolumeExtractionStep, CroppingStep, RegistrationStep
+    PreprocessingBrainVolumeExtractionStep, CroppingStep
 )
 
 
@@ -38,6 +38,7 @@ STEP_PLOT_MAPPING = {
     SRRStep.STEP_NAME: step_plots.plot_srr,
     BrainMaskExtractionStep.STEP_NAME: step_plots.plot_brain_extraction,
     BrainVolumeExtractionStep.STEP_NAME: step_plots.plot_mask_extraction,
+    AtlasRegistrationStep.STEP_NAME: step_plots.plot_srr,
     SegmentationStep.STEP_NAME: step_plots.plot_segmentation,
     StructuresDivisionStep.STEP_NAME: step_plots.plot_structures,
     SurfaceExtractionStep.STEP_NAME: step_plots.plot_surface,
@@ -48,7 +49,6 @@ STEP_PLOT_MAPPING = {
     PreprocessingBrainMaskExtractionStep.STEP_NAME: step_plots.plot_brain_extraction,
     PreprocessingBrainVolumeExtractionStep.STEP_NAME: step_plots.plot_mask_extraction,
     CroppingStep.STEP_NAME: step_plots.plot_cropping,
-    RegistrationStep.STEP_NAME: step_plots.plot_registration,
 }
 
 # Friendly aliases
@@ -57,6 +57,8 @@ STEP_ALIASES = {
     "super_resolution": SRRStep.STEP_NAME,
     "mask": BrainMaskExtractionStep.STEP_NAME,
     "mask_extraction": BrainVolumeExtractionStep.STEP_NAME,
+    "atlas": AtlasRegistrationStep.STEP_NAME,
+    "atlas_registration": AtlasRegistrationStep.STEP_NAME,
     "segmentation": SegmentationStep.STEP_NAME,
     "seg": SegmentationStep.STEP_NAME,
     "structures": StructuresDivisionStep.STEP_NAME,
@@ -70,8 +72,8 @@ STEP_ALIASES = {
     "bfc": BiasFieldCorrectionStep.STEP_NAME,
     "crop": CroppingStep.STEP_NAME,
     "cropping": CroppingStep.STEP_NAME,
-    "registration": RegistrationStep.STEP_NAME,
-    "reg": RegistrationStep.STEP_NAME,
+    "registration": AtlasRegistrationStep.STEP_NAME,
+    "reg": AtlasRegistrationStep.STEP_NAME,
 }
 
 

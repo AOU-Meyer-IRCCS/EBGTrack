@@ -360,25 +360,6 @@ class ScanStatusReport:
         return f"ScanStatusReport(scan_id='{self.scan_id}', complete={complete}/{total})"
 
 
-# Alias for backward compatibility
-def check_volume(scan_report: ScanStatusReport, 
-                 volume_name: Union[str, Type['PipelineStep'], 'PipelineStep']) -> VolumeInfo:
-    """Check a specific volume (alias for scan_report.check_step)."""
-    return scan_report.check_step(volume_name)
-
-
-def is_volume_present(scan_report: ScanStatusReport,
-                      volume_name: Union[str, Type['PipelineStep'], 'PipelineStep']) -> bool:
-    """Check if a volume is present (alias for scan_report.is_step_complete)."""
-    return scan_report.is_step_complete(volume_name)
-
-
-def get_volume_path(scan_report: ScanStatusReport,
-                    volume_name: Union[str, Type['PipelineStep'], 'PipelineStep']) -> Optional[str]:
-    """Get volume path (alias for scan_report.get_step_path)."""
-    return scan_report.get_step_path(volume_name)
-
-
 @dataclass 
 class SubjectStatusReport:
     """
@@ -546,11 +527,6 @@ def create_subject_status_report(subject: 'Subject', check_all: bool = True) -> 
         report.neonatal_scans[scan_id] = scan_report
     
     return report
-
-
-# Backward compatibility aliases
-get_scan_status_report = create_scan_status_report
-get_subject_status_report = create_subject_status_report
 
 
 def check_volume_availability(subject: 'Subject', 

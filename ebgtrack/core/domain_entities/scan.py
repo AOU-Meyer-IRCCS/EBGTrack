@@ -222,7 +222,7 @@ class Scan:
         )
         from ...preprocessing.pipeline_steps import (
             BiasFieldCorrectionStep, PreprocessingBrainMaskExtractionStep,
-            PreprocessingBrainVolumeExtractionStep, CroppingStep, RegistrationStep
+            PreprocessingBrainVolumeExtractionStep, CroppingStep
         )
         from ...core.pipeline.pipeline_steps import InputSequencesStep
         
@@ -242,7 +242,6 @@ class Scan:
             PreprocessingBrainMaskExtractionStep.STEP_NAME: os.path.join(scan_dir, "preprocessing", "brain_mask"),
             PreprocessingBrainVolumeExtractionStep.STEP_NAME: os.path.join(scan_dir, "preprocessing", "brain_extraction"),
             CroppingStep.STEP_NAME: os.path.join(scan_dir, "preprocessing", "cropping"),
-            RegistrationStep.STEP_NAME: os.path.join(scan_dir, "preprocessing", "registration"),
         }
     
     @property
@@ -250,7 +249,7 @@ class Scan:
         """Get preprocessing-specific directories for this scan."""
         from ...preprocessing.pipeline_steps import (
             BiasFieldCorrectionStep, PreprocessingBrainMaskExtractionStep,
-            PreprocessingBrainVolumeExtractionStep, CroppingStep, RegistrationStep
+            PreprocessingBrainVolumeExtractionStep, CroppingStep
         )
         
         scan_dir = os.path.join(self.base_dir, self.scan_id)
@@ -259,7 +258,6 @@ class Scan:
             PreprocessingBrainMaskExtractionStep.STEP_NAME: os.path.join(scan_dir, "preprocessing", "brain_mask"),
             PreprocessingBrainVolumeExtractionStep.STEP_NAME: os.path.join(scan_dir, "preprocessing", "brain_extraction"),
             CroppingStep.STEP_NAME: os.path.join(scan_dir, "preprocessing", "cropping"),
-            RegistrationStep.STEP_NAME: os.path.join(scan_dir, "preprocessing", "registration"),
         }
     
     @property

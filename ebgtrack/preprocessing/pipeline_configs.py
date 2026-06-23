@@ -6,7 +6,7 @@ from typing import Optional, Dict, Any
 from ..core.pipeline import Pipeline, InputSequencesStep
 from .pipeline_steps import (
     BiasFieldCorrectionStep, PreprocessingBrainMaskExtractionStep,
-    PreprocessingBrainVolumeExtractionStep, CroppingStep, RegistrationStep
+    PreprocessingBrainVolumeExtractionStep, CroppingStep
 )
 
 

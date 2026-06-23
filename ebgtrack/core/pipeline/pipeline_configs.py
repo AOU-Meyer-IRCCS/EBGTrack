@@ -5,7 +5,8 @@ from typing import TYPE_CHECKING
 
 from .pipeline import Pipeline
 from .pipeline_steps import (
-    InputSequencesStep, SRRStep, BrainMaskExtractionStep, SegmentationStep,
+    InputSequencesStep, SRRStep, BrainMaskExtractionStep, BrainVolumeExtractionStep,
+    AtlasRegistrationStep, SegmentationStep,
     StructuresDivisionStep, SurfaceExtractionStep,
     CorticalFeaturesStep, SubcorticalFeaturesStep
 )
@@ -23,7 +24,6 @@ class FetalPipeline(Pipeline):
     def __init__(self, age: float, needs_reconstruction: bool = True, condition: str = "Neurotypical"):
         super().__init__(name="fetal_brain_analysis")
         
-        # Set pipeline configuration
         self.set_config(
             age=age,
             scan_type="fetal",
@@ -31,18 +31,20 @@ class FetalPipeline(Pipeline):
             condition=condition
         )
         
-        # Import methods here to avoid circular imports
         from ...segmentation.methods import TWAIMethod, DHCPMethod, SVRTKMethod
         
-        # Add input sequences step (required for all other steps)
         self.add_step(InputSequencesStep())
-        
-        # Add steps (dependencies auto-detected from data requirements)
         self.add_step(SRRStep(reconstruction_method="nesvor"))
-        self.add_step(BrainMaskExtractionStep(method="binarize"))
+        self.add_step(BrainMaskExtractionStep(method="svrtk-bet"))
+        self.add_step(AtlasRegistrationStep(
+            transform_type="Rigid",
+            registration_mask_dilate_iterations=2,
+        ))
         self.add_step(SegmentationStep(
             methods=[TWAIMethod, SVRTKMethod, DHCPMethod],
-            output_mapping={"segmentation": "twai", "hemispheric": "svrtk", "parcellation": "dhcp"}
+            output_mapping={"segmentation": "twai", "hemispheric": "svrtk", "parcellation": "dhcp"},
+            segmentation_mask_dilate_iterations=5,
+            segmentation_mask_repair=True,
         ))
         self.add_step(StructuresDivisionStep())
         self.add_step(SurfaceExtractionStep())
@@ -56,7 +58,6 @@ class NeonatalPipeline(Pipeline):
     def __init__(self, age: float, needs_reconstruction: bool = True, condition: str = "Neurotypical"):
         super().__init__(name="neonatal_brain_analysis")
         
-        # Set pipeline configuration
         self.set_config(
             age=age,
             scan_type="neonatal",
@@ -64,15 +65,13 @@ class NeonatalPipeline(Pipeline):
             condition=condition
         )
         
-        # Import methods here to avoid circular imports
         from ...segmentation.methods import BIBSNetMethod, SynthSegMethod
         
-        # Add input sequences step (required for all other steps)
         self.add_step(InputSequencesStep())
-        
-        # Add steps (dependencies auto-detected from data requirements)
         self.add_step(SRRStep(reconstruction_method="nesvor"))
-        self.add_step(BrainMaskExtractionStep(method="extract"))
+        self.add_step(BrainMaskExtractionStep(method="hd-bet"))
+        self.add_step(BrainVolumeExtractionStep())
+        self.add_step(AtlasRegistrationStep())
         self.add_step(SegmentationStep(
             methods=[BIBSNetMethod, SynthSegMethod],
             output_mapping={"segmentation": "bibsnet", "hemispheric": "bibsnet", "parcellation": "synthseg"}
@@ -89,7 +88,6 @@ class QuickFetalPipeline(Pipeline):
     def __init__(self, age: float, needs_reconstruction: bool = True, condition: str = "Neurotypical"):
         super().__init__(name="quick_fetal_analysis")
         
-        # Set pipeline configuration
         self.set_config(
             age=age,
             scan_type="fetal",
@@ -97,18 +95,20 @@ class QuickFetalPipeline(Pipeline):
             condition=condition
         )
         
-        # Import methods here to avoid circular imports
         from ...segmentation.methods import TWAIMethod, SVRTKMethod
         
-        # Add input sequences step (required for all other steps)
         self.add_step(InputSequencesStep())
-
-        # Add steps (dependencies auto-detected from data requirements)
         self.add_step(SRRStep(reconstruction_method="nesvor"))
-        self.add_step(BrainMaskExtractionStep(method="binarize"))
+        self.add_step(BrainMaskExtractionStep(method="svrtk-bet"))
+        self.add_step(AtlasRegistrationStep(
+            transform_type="Rigid",
+            registration_mask_dilate_iterations=2,
+        ))
         self.add_step(SegmentationStep(
             methods=[TWAIMethod, SVRTKMethod],
-            output_mapping={"segmentation": "twai", "hemispheric": "svrtk", "parcellation": None}
+            output_mapping={"segmentation": "twai", "hemispheric": "svrtk", "parcellation": None},
+            segmentation_mask_dilate_iterations=5,
+            segmentation_mask_repair=True,
         ))
         self.add_step(StructuresDivisionStep())
         self.add_step(SurfaceExtractionStep())

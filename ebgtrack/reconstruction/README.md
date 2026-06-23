@@ -42,3 +42,51 @@ subject.fetal.run_pipeline("scan-28.5w")  # Automatically runs SRR if needed
 ```
 
 See `examples/02_pipelines.ipynb` for more details.
+
+## Atlas Registration
+
+After reconstruction (SRR), the standard analysis pipelines first skull-strip
+the reconstructed volume (`BrainMaskExtractionStep` + `BrainVolumeExtractionStep`,
+real brain extraction via `fetal-bet`/`hd-bet`, with **no mask dilation**), and
+only then run the atlas registration step (`AtlasRegistrationStep`, in
+`core/pipeline/pipeline_steps.py`) that registers the skull-stripped volume to
+an age-matched atlas template using ANTsPyX (`ants.registration`, default
+transform: `SyN`).
+
+Registering *before* skull-stripping (or with a dilated mask that still
+includes some extra-cerebral tissue) would fail or badly degrade the
+registration against atlases that ship already skull-stripped (e.g. CRL) —
+the moving and fixed images would contain different anatomical content.
+`AtlasRegistrationStep` also re-derives a binary brain mask in atlas space
+(a plain threshold on the already skull-stripped, registered volume — no
+second brain-extraction run needed) so that downstream steps (segmentation,
+surfaces, features) have a mask consistent with the atlas-space volume.
+
+### Atlas Directory Format
+An atlas directory contains one NIfTI template per age, with the age (in weeks)
+encoded anywhere in the filename, e.g.:
+```text
+my_fetal_atlas/
+├── ga_21.nii.gz
+├── ga_22.nii.gz
+├── ga_23.nii.gz
+└── ...
+```
+At registration time, `ebgtrack.reconstruction.atlas.find_nearest_atlas` selects
+the template whose age is closest to the scan's gestational/postmenstrual age.
+EBGTrack does not ship an atlas; we recommend the
+[CRL fetal brain atlas](https://www.crl.med.harvard.edu/research/fetal_brain_atlas/)
+for fetal scans, but any age-indexed, skull-stripped atlas works.
+
+### Configuration
+```python
+import ebgtrack as ebgt
+
+ebgt.config.set_atlas_dir("/path/to/my_fetal_atlas", scan_type="fetal")
+ebgt.config.set_atlas_dir("/path/to/my_neonatal_atlas", scan_type="neonatal")
+```
+If no atlas directory is configured for a scan's type, `AtlasRegistrationStep`
+fails with a clear error message; pass `skip=True` to the step to bypass atlas
+registration entirely (downstream steps will need re-wiring to read from
+`BrainVolumeExtractionStep`/`BrainMaskExtractionStep` in that case, e.g. via
+`run_custom_pipeline`).

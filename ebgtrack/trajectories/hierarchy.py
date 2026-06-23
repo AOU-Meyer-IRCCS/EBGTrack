@@ -4,11 +4,98 @@ from typing import Dict, Any, List, Optional, Type, Tuple, Union, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .container import CohortFeatureContainer
+    from .anomaly import AnomalyDetector, AnomalyFlagger, SubjectSelector
+    from ..cohorts.cohort import Cohort
     import matplotlib.pyplot as plt
 
 from ..utils.print_utils import *
 from ..utils.exceptions import ValidationError, ProcessingError
 from .models import FittingModel, select_best_model, LinearModel, LogisticModel, ExponentialModel, BiphasicModel
+
+
+def _reduce_values(values: np.ndarray, reduction: str) -> float:
+    """Reduce an array of raw feature values to a scalar using the given method."""
+    if isinstance(values, np.ndarray) and values.size > 1:
+        if reduction == 'mean':
+            return float(np.mean(values))
+        elif reduction == 'median':
+            return float(np.median(values))
+        elif reduction == 'std':
+            return float(np.std(values))
+        elif reduction == 'sum':
+            return float(np.sum(values))
+        elif reduction == 'skew':
+            from scipy.stats import skew as _scipy_skew
+            return float(_scipy_skew(values))
+        else:
+            raise ValidationError(f"Unknown reduction method: {reduction}")
+    return float(values) if hasattr(values, '__float__') else float(values[0])
+
+
+def _robust_zscore(value: float, others: np.ndarray) -> float:
+    """MAD-based robust z-score of value against a set of reference values."""
+    median = np.median(others)
+    mad = np.median(np.abs(others - median))
+    if mad == 0:
+        return 0.0
+    return (value - median) / (1.4826 * mad)
+
+
+def _robust_dispersion(values: np.ndarray) -> float:
+    """Robust coefficient of variation (MAD / |median|) of a raw per-vertex/per-structure array."""
+    if not isinstance(values, np.ndarray) or values.size < 2:
+        return 0.0
+    median = np.median(values)
+    mad = np.median(np.abs(values - median))
+    return float(mad / abs(median)) if median != 0 else float('inf')
+
+
+def _robust_age_binned_value_zscore(
+    data: pd.DataFrame,
+    reduction: str = 'mean',
+    age_bin_width: float = 8.0,
+    min_bin_size: int = 4,
+) -> pd.DataFrame:
+    """
+    Compute a leave-one-out, MAD-based robust z-score of the reduced feature value
+    for every row in `data`, comparing each observation only to others in the same
+    age bin (width `age_bin_width`, same units as `scan_age`).
+
+    `data` must contain columns: subject_id, scan_age, values (plus optionally scan_id,
+    scan_type, which are passed through if present).
+
+    Bins with fewer than `min_bin_size` observations are skipped entirely (too few
+    points for a robust comparison) - rows in skipped bins are absent from the result.
+
+    Returns a DataFrame with one row per observation: subject_id, scan_id, scan_age,
+    scan_type, value, value_zscore (plus any pass-through columns present in `data`).
+    """
+    data = data.copy()
+    data['_value'] = data['values'].apply(lambda v: _reduce_values(v, reduction))
+    data['_age_bin'] = (data['scan_age'] // age_bin_width) * age_bin_width
+
+    rows = []
+    for _, bin_data in data.groupby('_age_bin'):
+        if len(bin_data) < min_bin_size:
+            continue
+
+        values = bin_data['_value'].to_numpy(dtype=float)
+
+        for i, (_, row) in enumerate(bin_data.iterrows()):
+            other_values = np.delete(values, i)
+            value_z = _robust_zscore(row['_value'], other_values)
+
+            rows.append({
+                'subject_id': row['subject_id'],
+                'scan_id': row.get('scan_id'),
+                'scan_age': row['scan_age'],
+                'scan_type': row.get('scan_type'),
+                'value': row['_value'],
+                'value_zscore': value_z,
+            })
+
+    return pd.DataFrame(rows)
+
 
 class FeatureAccessor:
     """
@@ -81,15 +168,15 @@ class FeatureAccessor:
     def fit_model(self, model_class: Type[FittingModel], reduction: Optional[str] = None, **kwargs) -> FittingModel:
         """
         Fit a specific model to the age vs feature data.
-        
+
         Args:
             model_class: The model class to fit (e.g., LinearModel, LogisticModel)
-            reduction: How to reduce array values to scalars ('mean', 'median', 'std', 'sum')
+            reduction: How to reduce array values to scalars ('mean', 'median', 'std', 'sum', 'skew')
             **kwargs: Additional arguments passed to the model's fit method
-            
+
         Returns:
             The fitted model instance
-            
+
         Raises:
             ValueError: If feature values are arrays and no reduction is specified
             RuntimeError: If model fitting fails
@@ -97,37 +184,19 @@ class FeatureAccessor:
         data = self._get_filtered_data()
         if data.empty:
             raise ValidationError("No data available for fitting")
-        
+
         # Prepare age and feature value arrays
         ages = []
         feature_values = []
-        
+
         for _, row in data.iterrows():
             values = row['values']
-            if isinstance(values, np.ndarray) and values.size > 1:
-                if reduction is None:
-                    raise ValidationError(
-                        f"Feature values are arrays with {values.size} elements. "
-                        "Please specify a reduction method: 'mean', 'median', 'std', or 'sum'"
-                    )
-                
-                # Apply reduction
-                if reduction == 'mean':
-                    reduced_value = np.mean(values)
-                elif reduction == 'median':
-                    reduced_value = np.median(values)
-                elif reduction == 'std':
-                    reduced_value = np.std(values)
-                elif reduction == 'sum':
-                    reduced_value = np.sum(values)
-                else:
-                    raise ValidationError(f"Unknown reduction method: {reduction}")
-                
-                feature_values.append(reduced_value)
-            else:
-                # Single value or scalar
-                feature_values.append(float(values) if hasattr(values, '__float__') else values[0])
-            
+            if isinstance(values, np.ndarray) and values.size > 1 and reduction is None:
+                raise ValidationError(
+                    f"Feature values are arrays with {values.size} elements. "
+                    "Please specify a reduction method: 'mean', 'median', 'std', 'sum', or 'skew'"
+                )
+            feature_values.append(_reduce_values(values, reduction))
             ages.append(row['scan_age'])
         
         ages = np.array(ages)
@@ -151,52 +220,34 @@ class FeatureAccessor:
                          **kwargs) -> Tuple[Optional[FittingModel], Optional[str], Dict[str, float]]:
         """
         Select the best fitting model from a list of models based on AIC.
-        
+
         Args:
-            reduction: How to reduce array values to scalars ('mean', 'median', 'std', 'sum')
+            reduction: How to reduce array values to scalars ('mean', 'median', 'std', 'sum', 'skew')
             models_to_test: List of model classes to test. If None, uses default set.
             **kwargs: Additional arguments passed to model fitting
-            
+
         Returns:
             Tuple of (best_model, best_model_name, aic_scores)
-            
+
         Raises:
             ValueError: If feature values are arrays and no reduction is specified
         """
         data = self._get_filtered_data()
         if data.empty:
             raise ValidationError("No data available for model selection")
-        
+
         # Prepare age and feature value arrays
         ages = []
         feature_values = []
-        
+
         for _, row in data.iterrows():
             values = row['values']
-            if isinstance(values, np.ndarray) and values.size > 1:
-                if reduction is None:
-                    raise ValidationError(
-                        f"Feature values are arrays with {values.size} elements. "
-                        "Please specify a reduction method: 'mean', 'median', 'std', or 'sum'"
-                    )
-                
-                # Apply reduction
-                if reduction == 'mean':
-                    reduced_value = np.mean(values)
-                elif reduction == 'median':
-                    reduced_value = np.median(values)
-                elif reduction == 'std':
-                    reduced_value = np.std(values)
-                elif reduction == 'sum':
-                    reduced_value = np.sum(values)
-                else:
-                    raise ValidationError(f"Unknown reduction method: {reduction}")
-                
-                feature_values.append(reduced_value)
-            else:
-                # Single value or scalar
-                feature_values.append(float(values) if hasattr(values, '__float__') else values[0])
-            
+            if isinstance(values, np.ndarray) and values.size > 1 and reduction is None:
+                raise ValidationError(
+                    f"Feature values are arrays with {values.size} elements. "
+                    "Please specify a reduction method: 'mean', 'median', 'std', 'sum', or 'skew'"
+                )
+            feature_values.append(_reduce_values(values, reduction))
             ages.append(row['scan_age'])
         
         ages = np.array(ages)
@@ -215,7 +266,7 @@ class FeatureAccessor:
         model_instances = [model_class() for model_class in models_to_test]
         
         # Use the select_best_model function from models.py
-        return select_best_model(ages, feature_values, model_instances)
+        return select_best_model(ages, feature_values, model_instances, **kwargs)
 
     @property
     def data(self) -> pd.DataFrame:
@@ -223,10 +274,168 @@ class FeatureAccessor:
         Returns the sub-dataframe for this accessor (all subjects, all values).
         """
         return self._get_filtered_data()
-    
+
+    def flag_outlier_scans(self, reduction: str = 'mean', threshold: float = 2.5,
+                            age_bin_width: float = 8.0,
+                            dispersion_threshold: float = 3.5,
+                            min_dispersion_ratio: float = 0.05) -> pd.DataFrame:
+        """
+        Flags scans whose feature values look broken, combining two signals:
+
+        1. Cross-subject: the reduced value is compared to other subjects in the same
+           age bin using a robust MAD-based z-score (no curve fitting involved, so a
+           handful of broken scans can't distort a fitted trajectory and hide themselves).
+        2. Within-subject: the internal dispersion of the raw vertex-level array
+           (robust coefficient of variation = MAD / |median| across vertices) is compared
+           to the same metric for other subjects in the same age bin. A structure that's
+           far noisier than usual (broken mesh, registration failure) or suspiciously flat
+           (constant/corrupted values) is flagged even if its reduced value looks normal.
+
+        Args:
+            reduction: How to reduce array values to scalars ('mean', 'median', 'std', 'sum')
+            threshold: Absolute robust z-score on the reduced value above which an
+                observation is flagged for the cross-subject signal
+            age_bin_width: Width (in same units as scan_age) of the age bins used to
+                group subjects before comparing them
+            dispersion_threshold: Absolute robust z-score on the internal coefficient of
+                variation above which an observation is flagged for the within-subject signal
+            min_dispersion_ratio: Bins with fewer than this fraction of the cohort's
+                subjects are skipped (too few points for a robust comparison)
+
+        Returns:
+            DataFrame with one row per scan, columns:
+            subject_id, scan_id, scan_age, scan_type, value, value_zscore, value_is_outlier,
+            internal_cv, internal_cv_zscore, dispersion_is_outlier, is_outlier.
+            Empty if there isn't enough data.
+        """
+        data = self._get_filtered_data().copy()
+        if data.empty or data['subject_id'].nunique() < 4:
+            return pd.DataFrame(columns=[
+                'subject_id', 'scan_id', 'scan_age', 'scan_type', 'value', 'value_zscore',
+                'value_is_outlier', 'internal_cv', 'internal_cv_zscore',
+                'dispersion_is_outlier', 'is_outlier'
+            ])
+
+        data['_value'] = data['values'].apply(lambda v: _reduce_values(v, reduction))
+        data['_internal_cv'] = data['values'].apply(_robust_dispersion)
+        data['_age_bin'] = (data['scan_age'] // age_bin_width) * age_bin_width
+
+        min_bin_size = max(4, int(np.ceil(min_dispersion_ratio * data['subject_id'].nunique())))
+
+        rows = []
+        for _, bin_data in data.groupby('_age_bin'):
+            if len(bin_data) < min_bin_size:
+                continue
+
+            values = bin_data['_value'].to_numpy(dtype=float)
+            cvs = bin_data['_internal_cv'].to_numpy(dtype=float)
+
+            for i, (_, row) in enumerate(bin_data.iterrows()):
+                other_values = np.delete(values, i)
+                other_cvs = np.delete(cvs, i)
+
+                value_z = _robust_zscore(row['_value'], other_values)
+                cv_z = _robust_zscore(row['_internal_cv'], other_cvs)
+
+                value_is_outlier = abs(value_z) > threshold
+                dispersion_is_outlier = abs(cv_z) > dispersion_threshold
+
+                rows.append({
+                    'subject_id': row['subject_id'],
+                    'scan_id': row.get('scan_id'),
+                    'scan_age': row['scan_age'],
+                    'scan_type': row['scan_type'],
+                    'value': row['_value'],
+                    'value_zscore': value_z,
+                    'value_is_outlier': value_is_outlier,
+                    'internal_cv': row['_internal_cv'],
+                    'internal_cv_zscore': cv_z,
+                    'dispersion_is_outlier': dispersion_is_outlier,
+                    'is_outlier': value_is_outlier or dispersion_is_outlier
+                })
+
+        return pd.DataFrame(rows)
+
+    # ===== ANOMALY DETECTION METHODS =====
+
+    def fit_anomaly_detector(
+        self,
+        reference: 'SubjectSelector',
+        model_class: Type[FittingModel],
+        reduction: str = 'mean',
+        full_cohort: Optional['Cohort'] = None,
+        robust_controls: bool = False,
+        robust_threshold: float = 3.0,
+        robust_min_remaining: Optional[int] = None,
+        **fit_kwargs: Any,
+    ) -> 'AnomalyDetector':
+        """
+        Fit a normative trajectory on a reference set of subjects for this accessor's
+        (structure, hemisphere, feature) selection, to later flag other subjects against it.
+
+        Args:
+            reference: Subject ids, a Cohort, or a FilterCondition (e.g. ~has_finding(X))
+                defining the reference/normative subjects.
+            model_class: FittingModel subclass to fit on the reference (age, value) pairs.
+            reduction: How to reduce array values to scalars ('mean', 'median', 'std', 'sum')
+            full_cohort: Required only if `reference` is a FilterCondition, to resolve it.
+            robust_controls: If True, iteratively excludes reference subjects who are too
+                influential on the fitted curve (explicit leave-one-out refit), instead of
+                requiring a separate, feature-specific outlier filter. The exclusion is
+                local to this fit only - it does not remove the subject from the cohort or
+                from any other feature's reference set. See AnomalyDetector.fit and
+                models.fit_robust for details; excluded ids end up in `detector.excluded_reference_ids`.
+            robust_threshold: Forwarded to AnomalyDetector.fit (leave-one-out studentized
+                residual cutoff, default 3.0; ignored unless robust_controls=True).
+            robust_min_remaining: Forwarded to AnomalyDetector.fit (ignored unless robust_controls=True).
+            **fit_kwargs: Forwarded to AnomalyDetector.fit().
+
+        Returns:
+            A fitted AnomalyDetector, ready for `.flag(test, method)` and `.plot()`.
+
+        Example:
+            >>> from ebgtrack.trajectories import LinearModel
+            >>> from ebgtrack.cohorts.filters import has_finding
+            >>> detector = cohort.features.pial.l.lgi.fit_anomaly_detector(
+            ...     reference=~has_finding(CorticalDysplasia), model_class=LinearModel,
+            ...     full_cohort=cohort, robust_controls=True,
+            ... )
+            >>> detector.excluded_reference_ids
+        """
+        from .anomaly import AnomalyDetector
+
+        detector = AnomalyDetector(
+            accessor=self, reference=reference, model_class=model_class,
+            reduction=reduction, full_cohort=full_cohort,
+        )
+        return detector.fit(
+            robust_controls=robust_controls, robust_threshold=robust_threshold,
+            robust_min_remaining=robust_min_remaining, **fit_kwargs,
+        )
+
+    def flag_anomalies(
+        self,
+        reference: 'SubjectSelector',
+        test: 'SubjectSelector',
+        model_class: Type[FittingModel],
+        method: Union[str, 'AnomalyFlagger'] = 'residual_zscore',
+        reduction: str = 'mean',
+        full_cohort: Optional['Cohort'] = None,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
+        """
+        One-shot shortcut for `fit_anomaly_detector(...).flag(test, method)`.
+
+        See `fit_anomaly_detector` and `AnomalyDetector.flag` for argument details.
+        """
+        detector = self.fit_anomaly_detector(
+            reference=reference, model_class=model_class, reduction=reduction, full_cohort=full_cohort,
+        )
+        return detector.flag(test=test, method=method, full_cohort=full_cohort, **kwargs)
+
     # ===== PLOTTING METHODS =====
-    
-    def plot_trajectory(self, reduction: str = 'mean', 
+
+    def plot_trajectory(self, reduction: str = 'mean',
                        models_to_fit: Optional[List[Type[FittingModel]]] = None,
                        figsize: Tuple[int, int] = (12, 8)) -> 'plt.Figure':
         """
@@ -354,12 +563,27 @@ class HierarchyBase:
         """Fit a specific model to the age vs feature data."""
         return self._accessor.fit_model(model_class, reduction, **kwargs)
     
-    def select_best_model(self, reduction: Optional[str] = None, 
+    def select_best_model(self, reduction: Optional[str] = None,
                          models_to_test: Optional[List[Type[FittingModel]]] = None,
                          **kwargs) -> Tuple[Optional[FittingModel], Optional[str], Dict[str, float]]:
         """Select the best fitting model based on AIC."""
         return self._accessor.select_best_model(reduction, models_to_test, **kwargs)
-    
+
+    def fit_anomaly_detector(
+        self, reference: 'SubjectSelector', model_class: Type[FittingModel],
+        reduction: str = 'mean', full_cohort: Optional['Cohort'] = None, **fit_kwargs: Any,
+    ) -> 'AnomalyDetector':
+        """Fit a normative trajectory on a reference set of subjects (see FeatureAccessor.fit_anomaly_detector)."""
+        return self._accessor.fit_anomaly_detector(reference, model_class, reduction, full_cohort, **fit_kwargs)
+
+    def flag_anomalies(
+        self, reference: 'SubjectSelector', test: 'SubjectSelector', model_class: Type[FittingModel],
+        method: Union[str, 'AnomalyFlagger'] = 'residual_zscore', reduction: str = 'mean',
+        full_cohort: Optional['Cohort'] = None, **kwargs: Any,
+    ) -> pd.DataFrame:
+        """One-shot anomaly flagging (see FeatureAccessor.flag_anomalies)."""
+        return self._accessor.flag_anomalies(reference, test, model_class, method, reduction, full_cohort, **kwargs)
+
     def _get_tree_children(self) -> List[Tuple[str, str]]:
         """Get children for tree representation. Returns list of (name, type) tuples."""
         children = []

@@ -98,7 +98,9 @@ def run_docker_command(
             docker_cmd,
             check=check,
             capture_output=capture_output,
-            text=True
+            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         return result
     except subprocess.CalledProcessError as e:
@@ -118,7 +120,7 @@ def build_docker_chown_command(uid: Optional[str], gid: Optional[str], container
     if is_windows() or uid is None or gid is None:
         return ""
     # Append the chown command to be run after the main process
-    return f" && chown -R {uid}:{gid} {container_path}" 
+    return f" && chown -R {uid}:{gid} {container_path} || true"
 
 def is_windows() -> bool:
     """Check if the current operating system is Windows."""

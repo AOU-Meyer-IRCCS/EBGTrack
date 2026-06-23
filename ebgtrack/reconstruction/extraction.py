@@ -4,6 +4,7 @@ Handles extraction of brain from fetal and neonatal MRI data.
 """
 
 import os
+import sys
 import subprocess
 import shutil
 from glob import glob
@@ -30,8 +31,32 @@ from ..utils.docker_utils import (
 from ..configs.configuration import get_docker_image
 import platform
 
+_SUBPROCESS_TEXT_KWARGS = {"text": True, "encoding": "utf-8", "errors": "replace"}
+_SVRTK_BET_SCRIPT = "auto-brain-bet-segmentation-fetal.sh"
+_SVRTK_BOUNTI_SCRIPT = "auto-brain-bounti-segmentation-fetal.sh"
 
-    
+
+def svrtk_strip_brain_volume(
+    input_file: str,
+    mask_file: str,
+    output_dir: str,
+    strip_dilate_iterations: int = 5,
+    stripped_tag: str = "svrtk_stripped",
+) -> str:
+    """Skull-strip *input_file* using a dilated *mask_file* (same as SVRTKMethod.preprocess)."""
+    from ..utils.io import load_nifti, save_nifti
+
+    data, img = load_nifti(input_file)
+    mask_data, _ = load_nifti(mask_file)
+    dilated_mask = binary_dilation(mask_data, iterations=strip_dilate_iterations).astype(data.dtype)
+    stripped_data = np.where(dilated_mask > 0, data, 0)
+    input_stem = os.path.basename(input_file).split(".")[0]
+    stripped_path = os.path.join(output_dir, f"{input_stem}_{stripped_tag}.nii.gz")
+    save_nifti(stripped_data, img.affine, stripped_path)
+    print_file(f"SVRTK strip saved to {stripped_path}")
+    return stripped_path
+
+
 def binarize_mask(
     input_files: Union[str, List[str]],
     output_dir: str,
@@ -78,15 +103,22 @@ def binarize_mask(
 
         # Process each file
         for in_file in to_process:
+            import nibabel as nib
             from ..utils.io import load_nifti
             f_data, img = load_nifti(in_file)
 
-            # Binarize then dilate
+            # Binarize then optionally dilate (iterations=0 must skip dilation:
+            # scipy binary_dilation with iterations=0 fills the entire volume).
             mask_data = (f_data > 0)
-            dilated_mask_data = binary_dilation(mask_data, iterations=dilate_iterations).astype(mask_data.dtype)
+            if dilate_iterations > 0:
+                dilated_mask_data = binary_dilation(
+                    mask_data, iterations=dilate_iterations
+                ).astype(np.uint8)
+            else:
+                dilated_mask_data = mask_data.astype(np.uint8)
 
-            # Save the dilated mask image
-            dilated_mask_img = nib.Nifti1Image(dilated_mask_data, img.affine, img.header)
+            # Save with a clean uint8 header (do not reuse intensity image header).
+            dilated_mask_img = nib.Nifti1Image(dilated_mask_data, img.affine)
             base = Path(Path(in_file).stem).stem
             output_file = os.path.join(output_dir, f"{base}_mask.nii.gz")
             nib.save(dilated_mask_img, output_file)
@@ -138,11 +170,13 @@ def extract_brain_mask(
     - 'niftymic': Runs via Docker using a 'chown' strategy for permissions.
     - 'nesvor': Runs 'nesvor segment-stack' via Docker (requires GPU).
     - 'fetal-bet': Runs the Fetal-BET Docker image to segment fetal brain masks.
+    - 'svrtk-bet': SVRTK bounti Docker (``auto-brain-bounti-segmentation-fetal.sh``), same BET
+      as inside SVRTK segmentation. Writes ``{input_base}-mask-bet-1.nii.gz`` unchanged.
     
     Args:
         input_files: Input file(s) to extract brain masks from
         output_dir: Directory to save output masks
-        method: Extraction method ('hd-bet', 'niftymic', 'nesvor', or 'fetal-bet')
+        method: Extraction method ('hd-bet', 'niftymic', 'nesvor', 'fetal-bet', or 'svrtk-bet')
         dilate_iterations: Number of dilation iterations
         dilation_selem: Custom structuring element for dilation. If None, uses standard 3x3x3 cube.
         overwrite: Whether to overwrite existing masks
@@ -188,10 +222,24 @@ def extract_brain_mask(
                 dilation_selem=dilate_selem,
                 **kwargs,
             )
-                   
+
+        elif method in ("svrtk-bet", "svrtk-bounti-bet"):
+            print_progress(
+                "Starting brain mask extraction (SVRTK bounti BET, same Docker as segmentation)..."
+            )
+            return _run_svrtk_bet(
+                input_files,
+                output_dir,
+                dilate_iterations,
+                keep_largest_component=keep_largest_component,
+                dilation_selem=dilate_selem,
+                **kwargs,
+            )
+
         else:
             print_error(
-                f"Invalid method '{method}'. Please choose 'hd-bet', 'niftymic', 'nesvor', or 'fetal-bet'."
+                f"Invalid method '{method}'. Please choose 'hd-bet', 'niftymic', 'nesvor', "
+                "'fetal-bet', or 'svrtk-bet'."
             )
             return []
 
@@ -504,6 +552,197 @@ def _run_nesvor_segment_stack(
         return []
 
 
+def _ensure_fetal_bet_weights(docker_image: str) -> str:
+    """Cache Fetal-BET weights extracted from the Docker image."""
+    import ebgtrack
+
+    cache_dir = Path(ebgtrack.__file__).parent / "resources" / "fetal_bet"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    weights_path = cache_dir / "AttUNet.pth"
+    if weights_path.exists():
+        return str(weights_path)
+
+    print_progress("Extracting Fetal-BET weights from Docker image (one-time)...")
+    with weights_path.open("wb") as handle:
+        subprocess.run(
+            ["docker", "run", "--rm", "--entrypoint", "cat", docker_image, "/app/src/saved_models/AttUNet.pth"],
+            check=True,
+            stdout=handle,
+        )
+    return str(weights_path)
+
+
+def _docker_cuda_arch_incompatible(stderr: str) -> bool:
+    return "no kernel image is available for execution on the device" in (stderr or "")
+
+
+def _finalize_fetal_bet_masks(
+    abs_input_files: List[str],
+    abs_output_dir: str,
+    dilate_iterations: int,
+    keep_largest_component: bool,
+    dilation_selem: Optional[np.ndarray],
+) -> List[str]:
+    """Rename predicted masks and reject empty or full-volume outputs."""
+    from ..utils.io import load_nifti
+
+    created_files: List[str] = []
+    for src_in in abs_input_files:
+        base_name = Path(Path(src_in).stem).stem
+        predicted = os.path.join(abs_output_dir, f"{base_name}_predicted_mask.nii.gz")
+        final_mask = os.path.join(abs_output_dir, f"{base_name}_mask.nii.gz")
+
+        if not os.path.exists(predicted):
+            matches = sorted(glob(os.path.join(abs_output_dir, f"{base_name}*predicted_mask*.nii.gz")))
+            if matches:
+                predicted = matches[0]
+
+        if not os.path.exists(predicted):
+            print_warning(f"Fetal-BET did not generate the expected mask for {base_name}")
+            continue
+
+        if os.path.abspath(predicted) != os.path.abspath(final_mask):
+            os.replace(predicted, final_mask)
+        _process_and_save_mask(
+            final_mask,
+            dilate_iterations,
+            keep_largest_component=keep_largest_component,
+            selem=dilation_selem,
+        )
+        mask_data, _ = load_nifti(final_mask)
+        positive_voxels = int((mask_data > 0).sum())
+        if positive_voxels == 0:
+            print_error(f"Fetal-BET produced an empty mask for {base_name}")
+            continue
+        if positive_voxels == mask_data.size:
+            print_error(
+                f"Fetal-BET produced a full-volume mask for {base_name} "
+                f"({positive_voxels} voxels). This usually indicates a failed inference run."
+            )
+            continue
+        created_files.append(final_mask)
+
+    return created_files
+
+
+def _run_fetal_bet_native(
+    input_data_path: str,
+    output_dir: str,
+    patched_inference_path: str,
+    weights_path: str,
+    threshold: Optional[float],
+) -> bool:
+    """Run patched Fetal-BET inference on the host GPU (no Docker)."""
+    try:
+        import torch
+    except ImportError:
+        print_error("Host GPU fallback requires PyTorch in the active Python environment.")
+        return False
+
+    if not torch.cuda.is_available():
+        print_error("Host GPU fallback requested but CUDA is not available.")
+        return False
+
+    cmd = [
+        sys.executable,
+        patched_inference_path,
+        "--saved_model_path",
+        weights_path,
+        "--data_path",
+        input_data_path,
+        "--save_path",
+        output_dir,
+        "--n_gpu",
+        "1",
+        "--device",
+        "cuda",
+    ]
+    if threshold is not None:
+        cmd.extend(["--threshold", str(threshold)])
+
+    print_progress("Running Fetal-BET natively on host GPU...")
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        print_error(f"Native Fetal-BET GPU inference failed. Stderr:\n{result.stderr}")
+        return False
+    return True
+
+
+def _run_svrtk_bounti_docker(input_file: str, output_dir: str) -> Optional[str]:
+    """Run ``auto-brain-bounti-segmentation-fetal.sh`` and return the ``*-mask-bet-1.nii.gz`` path."""
+    docker_image = get_docker_image("svrtk")
+    uid, gid = get_user_info()
+    abs_output_dir = os.path.abspath(output_dir)
+    os.makedirs(abs_output_dir, exist_ok=True)
+
+    input_file = os.path.abspath(input_file)
+    base_name = os.path.splitext(os.path.splitext(os.path.basename(input_file))[0])[0]
+    expected_mask = os.path.join(abs_output_dir, f"{base_name}-mask-bet-1.nii.gz")
+
+    svrtk_input_dir = os.path.join(abs_output_dir, f"_svrtk_bet_input_{base_name}")
+    if os.path.exists(svrtk_input_dir):
+        shutil.rmtree(svrtk_input_dir, ignore_errors=True)
+    os.makedirs(svrtk_input_dir)
+    shutil.copy2(input_file, os.path.join(svrtk_input_dir, os.path.basename(input_file)))
+
+    data_dir = os.path.dirname(abs_output_dir)
+    docker_input_path = "/data/" + os.path.relpath(svrtk_input_dir, data_dir).replace(os.sep, "/")
+    docker_output_path = "/data/" + os.path.relpath(abs_output_dir, data_dir).replace(os.sep, "/")
+    chown_cmd = build_docker_chown_command(uid, gid, docker_output_path)
+
+    docker_command = [
+        "docker", "run", "--rm", "--gpus", "all",
+        "-v", f"{data_dir}:/data",
+        docker_image,
+        "bash", "-c",
+        (
+            f"mkdir -p /home/tmp_proc && chmod 777 /home/tmp_proc && "
+            f"bash /home/auto-proc-svrtk/scripts/{_SVRTK_BOUNTI_SCRIPT} "
+            f"{docker_input_path} {docker_output_path}{chown_cmd}"
+        ),
+    ]
+
+    print_progress(f"Running SVRTK bounti BET on {base_name}...")
+    result = subprocess.run(docker_command, capture_output=True, **_SUBPROCESS_TEXT_KWARGS)
+    shutil.rmtree(svrtk_input_dir, ignore_errors=True)
+
+    if result.returncode != 0:
+        print_error(f"SVRTK bounti BET failed for {base_name}. Stderr:\n{result.stderr}")
+        return None
+
+    if os.path.exists(expected_mask):
+        return expected_mask
+
+    for candidate in os.listdir(abs_output_dir):
+        if candidate.endswith("-mask-bet-1.nii.gz") and candidate.startswith(base_name):
+            return os.path.join(abs_output_dir, candidate)
+
+    print_error(f"SVRTK bounti BET did not produce *-mask-bet-1.nii.gz for {base_name}")
+    return None
+
+
+def _run_svrtk_bet(
+    input_files: List[str],
+    output_dir: str,
+    dilate_iterations: int,
+    keep_largest_component: bool = False,
+    dilation_selem: Optional[np.ndarray] = None,
+    **kwargs: Any,
+) -> List[str]:
+    """SVRTK brain mask via bounti Docker — identical BET stage to SVRTK segmentation."""
+    created_files: List[str] = []
+    for input_file in input_files:
+        bet_mask_path = _run_svrtk_bounti_docker(input_file, output_dir)
+        if not bet_mask_path:
+            continue
+        created_files.append(bet_mask_path)
+        print_file(f"SVRTK BET mask saved to {bet_mask_path}")
+
+    if created_files:
+        print_success("SVRTK bounti BET brain mask extraction completed successfully.")
+    return created_files
+
+
 def _run_fetal_bet(
     input_files: List[str],
     output_dir: str,
@@ -530,24 +769,26 @@ def _run_fetal_bet(
         abs_input_files = [os.path.abspath(f) for f in input_files]
         input_dirs = {os.path.dirname(f) for f in abs_input_files}
         
-        # Check if we need to mount the patched inference.py
+        # Always mount patched inference.py: handles DataParallel checkpoints and optional threshold.
         threshold = kwargs.get("threshold", None)
-        use_patched_inference = threshold is not None
-        patched_inference_path = None
-        if use_patched_inference:
-            # Locate the patched inference file
-            import ebgtrack
-            ebgtrack_dir = Path(ebgtrack.__file__).parent
-            patched_inference_path = os.path.join(ebgtrack_dir, "pyfix", "fetal_bet_inference_patched.py")
-            if not os.path.exists(patched_inference_path):
-                print_warning(f"Patched inference.py not found at {patched_inference_path}. Using default (argmax).")
-                use_patched_inference = False
-                threshold = None
+        import ebgtrack
+        ebgtrack_dir = Path(ebgtrack.__file__).parent
+        patched_inference_path = os.path.join(ebgtrack_dir, "pyfix", "fetal_bet_inference_patched.py")
+        use_patched_inference = os.path.exists(patched_inference_path)
+        if not use_patched_inference:
+            print_warning(
+                f"Patched inference.py not found at {patched_inference_path}. "
+                "Fetal-BET may fail to load model weights saved with DataParallel."
+            )
 
         staging_dir = None
+        native_input_data_path: Optional[str] = None
         if len(input_dirs) == 1:
             input_dir = next(iter(input_dirs))
+            native_input_data_path = input_dir
             base_dir = os.path.commonpath([input_dir, abs_output_dir])
+            if base_dir in ("", os.sep):
+                base_dir = os.path.abspath(input_dir)
             if not os.path.isabs(base_dir):
                 base_dir = os.path.abspath(base_dir)
             docker_mount_path = "/data"
@@ -555,7 +796,6 @@ def _run_fetal_bet(
             docker_save_path = f"{docker_mount_path}/{os.path.relpath(abs_output_dir, base_dir).replace(os.sep, '/')}"
             volumes = {base_dir: docker_mount_path}
             
-            # Mount patched inference if threshold is provided
             if use_patched_inference:
                 volumes[patched_inference_path] = "/app/src/codes/inference.py"
         else:
@@ -578,13 +818,13 @@ def _run_fetal_bet(
                 shutil.copy2(f, dst)
                 staged_files.append(dst)
             abs_input_files = staged_files
+            native_input_data_path = staging_dir
 
             docker_mount_path = "/data"
             volumes = {abs_output_dir: docker_mount_path}
             docker_data_path = f"{docker_mount_path}/_fetal_bet_input"
             docker_save_path = docker_mount_path
             
-            # Mount patched inference if threshold is provided
             if use_patched_inference:
                 volumes[patched_inference_path] = "/app/src/codes/inference.py"
 
@@ -594,7 +834,8 @@ def _run_fetal_bet(
         device_id = kwargs.get("device", 0)
         use_gpu = isinstance(device_id, int) and device_id >= 0
         device_str = "cuda" if use_gpu else "cpu"
-        n_gpu = int(kwargs.get("n_gpu", 1))
+        # Upstream weights are stored with DataParallel prefix ('module.').
+        n_gpu = int(kwargs.get("n_gpu", 2))
 
         def _build_cmd(_device_str: str, _use_gpu: bool) -> List[str]:
             _docker_args: List[str] = [
@@ -635,43 +876,38 @@ def _run_fetal_bet(
 
         docker_cmd = _build_cmd(device_str, use_gpu)
         result = run_docker_command(docker_cmd, capture_output=True, check=False)
-        if result.returncode != 0 and use_gpu:
-            # Common failure mode: Docker without NVIDIA runtime support.
-            stderr = (result.stderr or "").lower()
-            if "could not select device driver" in stderr or "nvidia" in stderr:
-                print_warning("Fetal-BET GPU Docker run failed; retrying on CPU...")
-                device_str = "cpu"
-                docker_cmd = _build_cmd(device_str, False)
-                result = run_docker_command(docker_cmd, capture_output=True, check=False)
+        docker_ok = result.returncode == 0
 
-        if result.returncode != 0:
-            print_error(f"Fetal-BET Docker execution failed. Stderr:\n{result.stderr}")
-            return []
-
-        created_files: List[str] = []
-        for src_in in abs_input_files:
-            base_name = Path(Path(src_in).stem).stem
-            predicted = os.path.join(abs_output_dir, f"{base_name}_predicted_mask.nii.gz")
-            final_mask = os.path.join(abs_output_dir, f"{base_name}_mask.nii.gz")
-
-            if not os.path.exists(predicted):
-                # Fallback: try to find any matching predicted mask (robust to minor naming differences)
-                matches = sorted(glob(os.path.join(abs_output_dir, f"{base_name}*predicted_mask*.nii.gz")))
-                if matches:
-                    predicted = matches[0]
-
-            if os.path.exists(predicted):
-                if os.path.abspath(predicted) != os.path.abspath(final_mask):
-                    os.replace(predicted, final_mask)
-                _process_and_save_mask(
-                    final_mask,
-                    dilate_iterations,
-                    keep_largest_component=keep_largest_component,
-                    selem=dilation_selem,
+        if not docker_ok:
+            stderr = result.stderr or ""
+            print_error(f"Fetal-BET Docker execution failed (device={device_str}). Stderr:\n{stderr}")
+            if (
+                use_gpu
+                and use_patched_inference
+                and _docker_cuda_arch_incompatible(stderr)
+            ):
+                print_warning(
+                    "Fetal-BET Docker image uses a PyTorch build incompatible with this GPU. "
+                    "Retrying with native host GPU inference..."
                 )
-                created_files.append(final_mask)
+                weights_path = _ensure_fetal_bet_weights(docker_image)
+                docker_ok = _run_fetal_bet_native(
+                    native_input_data_path or abs_output_dir,
+                    abs_output_dir,
+                    patched_inference_path,
+                    weights_path,
+                    threshold,
+                )
             else:
-                print_warning(f"Fetal-BET did not generate the expected mask for {base_name}")
+                return []
+
+        created_files = _finalize_fetal_bet_masks(
+            abs_input_files,
+            abs_output_dir,
+            dilate_iterations,
+            keep_largest_component,
+            dilation_selem,
+        )
 
         if staging_dir and os.path.exists(staging_dir):
             shutil.rmtree(staging_dir)
@@ -684,7 +920,7 @@ def _run_fetal_bet(
         return created_files
 
     except Exception as e:
-        print_error(f"An error occurred during Fetal-BET Docker processing: {str(e)}")
+        print_error(f"An error occurred during Fetal-BET processing: {str(e)}")
         return []
 
 
@@ -881,14 +1117,16 @@ def _process_and_save_mask(mask_path: str, dilate_iterations: int, keep_largest_
     
     # Binary mask
     mask_bool = (mask_data > 0)
-    
-    # Apply dilation with the provided or default structure
-    if selem is not None:
-        print_progress(f"Applying custom dilation to {os.path.basename(mask_path)}...")
-        dilated = binary_dilation(mask_bool, structure=selem, iterations=1).astype(mask_data.dtype)
+
+    if dilate_iterations > 0 or selem is not None:
+        if selem is not None:
+            print_progress(f"Applying custom dilation to {os.path.basename(mask_path)}...")
+            dilated = binary_dilation(mask_bool, structure=selem, iterations=1).astype(mask_data.dtype)
+        else:
+            print_progress(f"Applying standard dilation to {os.path.basename(mask_path)}...")
+            dilated = binary_dilation(mask_bool, iterations=dilate_iterations).astype(mask_data.dtype)
     else:
-        print_progress(f"Applying standard dilation to {os.path.basename(mask_path)}...")
-        dilated = binary_dilation(mask_bool, iterations=dilate_iterations).astype(mask_data.dtype)
+        dilated = mask_bool.astype(mask_data.dtype)
 
     final_mask_data = dilated
 

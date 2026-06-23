@@ -260,6 +260,28 @@ def get_synthseg_repository_path() -> Optional[str]:
     return get_config_value("synthseg_repository_path")
 
 
+def set_atlas_dir(path: str, scan_type: str) -> None:
+    """Set the atlas directory for a scan type ('fetal' or 'neonatal').
+
+    The directory is expected to contain one atlas template file per age
+    (e.g. ``ga_21.nii.gz``, ``ga_22.nii.gz``, ...); the closest age to the
+    scan being processed is selected automatically at registration time.
+    """
+    if scan_type not in ("fetal", "neonatal"):
+        raise ConfigurationError("scan_type must be 'fetal' or 'neonatal'")
+    if not os.path.exists(path):
+        raise DirectoryNotFound(path)
+    current = get_config_value("atlas_dir") or {}
+    current[scan_type] = path
+    set_config_value("atlas_dir", current)
+
+
+def get_atlas_dir(scan_type: str = None) -> Optional[Any]:
+    """Get the atlas directory for a scan type, or the full mapping if scan_type is None."""
+    current = get_config_value("atlas_dir") or {}
+    return current.get(scan_type) if scan_type else current
+
+
 def set_synthseg_use_cpu(use_cpu: bool) -> None:
     """Set whether to use CPU for SynthSeg."""
     set_config_value("synthseg_use_cpu", use_cpu)

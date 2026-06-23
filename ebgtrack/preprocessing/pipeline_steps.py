@@ -247,6 +247,7 @@ class PreprocessingBrainMaskExtractionStep(ConditionalStep):
             OutputRequirement(
                 name="brain_masks",
                 file_pattern="*_mask.nii.gz",
+                exclude_pattern="*_predicted_mask.nii.gz",
                 description="Brain masks for each input stack"
             )
         ]
@@ -283,7 +284,7 @@ class PreprocessingBrainMaskExtractionStep(ConditionalStep):
             # Auto-select method based on scan_type if method is 'auto'
             method = self.method
             if method == "auto":
-                method = "fetal-bet" if scan_type == "fetal" else "hd-bet"
+                method = "svrtk-bet" if scan_type == "fetal" else "hd-bet"
             
             print_progress(f"Performing brain mask extraction on {len(input_files)} files using {method} (scan_type: {scan_type})...")
             
@@ -313,6 +314,8 @@ class PreprocessingBrainMaskExtractionStep(ConditionalStep):
                 if self.threshold is not None:
                     extraction_kwargs["threshold"] = self.threshold
                 extraction_kwargs.update(self.additional_params)
+            elif method == "svrtk-bet":
+                extraction_kwargs = dict(self.additional_params)
             
          
             # Run brain extraction
@@ -357,184 +360,6 @@ class PreprocessingBrainMaskExtractionStep(ConditionalStep):
             )
 
 
-class RegistrationStep(ConditionalStep):
-    """Registration step using Nesvor."""
-    
-    STEP_NAME = "preprocessing_registration"
-    allowed_as_analysis_start_step = True
-
-    def __init__(
-        self,
-        registration: str = "svort",
-        svort_version: str = "v2",
-        scanner_space: bool = False,
-        device: int = 0,
-        background_threshold: float = 0.0,
-        otsu_thresholding: bool = False,
-        stacks_intersection: bool = False,
-        skip: bool = False,
-        **kwargs
-    ):
-        """
-        Initialize registration step.
-        
-        Args:
-            registration: Registration method ('svort', 'stack')
-            svort_version: Version of SVoRT model ('v1', 'v2')
-            scanner_space: Perform registration in scanner space
-            device: Device ID (GPU >= 0, CPU < 0)
-            background_threshold: Background threshold value
-            otsu_thresholding: Whether to apply Otsu thresholding
-            stacks_intersection: Whether to use intersection of stacks
-            skip: If True, skip this step
-            **kwargs: Additional parameters
-        """
-        super().__init__(
-            self.STEP_NAME,
-            "Stack Registration",
-            output_folder=f"preprocessing/registration"
-        )
-        self.registration = registration
-        self.svort_version = svort_version
-        self.scanner_space = scanner_space
-        self.device = device
-        self.background_threshold = background_threshold
-        self.otsu_thresholding = otsu_thresholding
-        self.stacks_intersection = stacks_intersection
-        self.skip = skip
-        self.additional_params = kwargs
-        
-    def should_execute(self) -> bool:
-        """Only run if not skipped."""
-        return not self.skip
-        
-    @classmethod
-    def get_input_requirements(cls) -> List[InputRequirement]:
-        return [
-            InputRequirement(
-                name="corrected_stacks",
-                file_pattern="*_bfc.nii.gz",
-                source_step=BiasFieldCorrectionStep.STEP_NAME,
-                required=False,
-                description="Bias-corrected input stacks"
-            ),
-            InputRequirement(
-                name="raw_stacks",
-                file_pattern="*.nii.gz",
-                source_step=InputSequencesStep.STEP_NAME,
-                exclude_pattern="*_mask.nii.gz",
-                required=True,
-                description="Raw input stacks (fallback if no bias correction)"
-            ),
-            InputRequirement(
-                name="stack_masks",
-                file_pattern="*_mask.nii.gz",
-                source_step=PreprocessingBrainMaskExtractionStep.STEP_NAME,
-                required=False,
-                description="Brain masks for stacks"
-            )
-        ]
-        
-    @classmethod
-    def get_output_requirements(cls) -> List[OutputRequirement]:
-        return [
-            OutputRequirement(
-                name="registered_slices",
-                file_pattern="*.nii.gz",
-                description="Registered slices"
-            )
-        ]
-        
-    def execute(self, output_dir: str, requirements: List[InputRequirement]) -> StepResult:
-        """Execute registration."""
-        try:
-            from ..reconstruction.registration import register_stacks
-
-            missing_files = missing_required_inputs(requirements)
-            if missing_files:
-                return StepResult(
-                    success=False,
-                    outputs={},
-                    metadata={},
-                    error_message=f"Missing input files for registration: {missing_files}"
-                )
-
-            corrected = requirement_files(requirements, "corrected_stacks")
-            raw = requirement_files(requirements, "raw_stacks")
-            input_files = first_nonempty(corrected, raw)
-            
-            if not input_files:
-                return StepResult(
-                    success=False,
-                    outputs={},
-                    metadata={},
-                    error_message="No input files found for registration"
-                )
-            
-            mask_files = requirement_files(requirements, "stack_masks")
-            
-            # Sort both lists alphabetically to ensure proper alignment
-            input_files.sort()
-            if mask_files:
-                mask_files.sort()
-
-            if mask_files and len(mask_files) != len(input_files):
-                print_warning(
-                    f"Mismatch: {len(input_files)} stacks but {len(mask_files)} masks. "
-                    "Ignoring masks for registration."
-                )
-                mask_files = []
-            
-            print_progress(f"Performing registration on {len(input_files)} stacks...")
-            if mask_files:
-                print_progress(f"Using {len(mask_files)} masks for registration")
-            
-            # Run registration
-            success, output_slices_dir = register_stacks(
-                input_stacks=input_files,
-                output_slices_dir=output_dir,
-                stack_masks=mask_files if mask_files else None,
-                registration=self.registration,
-                svort_version=self.svort_version,
-                scanner_space=self.scanner_space,
-                device=self.device,
-                background_threshold=self.background_threshold,
-                otsu_thresholding=self.otsu_thresholding,
-                stacks_intersection=self.stacks_intersection,
-                **self.additional_params
-            )
-            
-            if success and output_slices_dir:
-                # Count output slices
-                output_files = glob.glob(os.path.join(output_slices_dir, "*.nii.gz"))
-                outputs = flatten_outputs({"registered_slices": output_files})
-                
-                return StepResult(
-                    success=True,
-                    outputs=outputs,
-                    metadata={
-                        "registration_method": self.registration,
-                        "svort_version": self.svort_version,
-                        "input_count": len(input_files),
-                        "output_count": len(output_files),
-                        "scanner_space": self.scanner_space
-                    }
-                )
-            else:
-                return StepResult(
-                    success=False,
-                    outputs={},
-                    metadata={},
-                    error_message="Registration failed"
-                )
-                
-        except Exception as e:
-            return StepResult(
-                success=False,
-                outputs={},
-                metadata={},
-                error_message=f"Registration error: {str(e)}"
-            )
 
 
 class CroppingStep(ConditionalStep):

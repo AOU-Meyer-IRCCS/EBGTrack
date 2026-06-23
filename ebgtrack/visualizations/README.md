@@ -81,7 +81,6 @@ quick_plot("/path/to/step_output/", "srr", theme="dark")
 | Bias Field Correction | `plot_bias_field_correction()` | Before/after comparison |
 | Brain Extraction | `plot_brain_extraction()` | Mask generation visualization |
 | Cropping | `plot_cropping()` | Cropped volume with bounding box |
-| Registration | `plot_registration()` | Mosaic of registered slices |
 
 ## Theming
 

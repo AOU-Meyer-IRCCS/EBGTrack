@@ -41,7 +41,7 @@ from .filters import (
     pna_greater_than, pna_less_than, pna_between,
     aab_greater_than, aab_less_than, aab_between,
     has_finding, not_has_finding,
-    custom, apply_filter_to_subjects, FilterResult
+    matches_custom, apply_filter_to_subjects, FilterResult
 )
 
 # Rich Panel, Text, Tree, Columns need to be imported separately when needed
@@ -234,9 +234,9 @@ class Cohort:
                 scan_age = scan.gestational_age
                 print_progress(f"Enrolling fetal scan {scan_id} (age {scan_age} weeks) for subject {subject.id}...")
                 cortical_df = subject.fetal.get_cortical_features_stats_df(scan_id)
-                self._features.add_cortical_features(cortical_df, subject.id, scan_age, "fetal", condition=condition)
+                self._features.add_cortical_features(cortical_df, subject.id, scan_age, "fetal", condition=condition, scan_id=scan_id)
                 subcortical_df = subject.fetal.get_subcortical_features_stats_df(scan_id)
-                self._features.add_subcortical_features(subcortical_df, subject.id, scan_age, "fetal", condition=condition)
+                self._features.add_subcortical_features(subcortical_df, subject.id, scan_age, "fetal", condition=condition, scan_id=scan_id)
             
             # Process neonatal scans
             for scan_id, scan in neonatal_scans.items():
@@ -245,9 +245,9 @@ class Cohort:
                 scan_age = scan.postnatal_age
                 print_progress(f"Enrolling neonatal scan {scan_id} (age {scan_age} weeks postnatal, GA: {scan.gestational_age}w) for subject {subject.id}...")
                 cortical_df = subject.neonatal.get_cortical_features_stats_df(scan_id)
-                self._features.add_cortical_features(cortical_df, subject.id, scan_age, "neonatal", ga_at_birth, condition)
+                self._features.add_cortical_features(cortical_df, subject.id, scan_age, "neonatal", ga_at_birth, condition, scan_id=scan_id)
                 subcortical_df = subject.neonatal.get_subcortical_features_stats_df(scan_id)
-                self._features.add_subcortical_features(subcortical_df, subject.id, scan_age, "neonatal", ga_at_birth, condition)
+                self._features.add_subcortical_features(subcortical_df, subject.id, scan_age, "neonatal", ga_at_birth, condition, scan_id=scan_id)
         
         # Automatically enrich with findings if any subject has them
         self._features.add_findings_columns(self)
@@ -847,8 +847,8 @@ class Cohort:
         Returns:
             CohortStatusReport with status for all subjects
         """
-        from .status import get_cohort_status_report
-        return get_cohort_status_report(self, check_all=check_all)
+        from .status import create_cohort_status_report
+        return create_cohort_status_report(self, check_all=check_all)
 
     
     

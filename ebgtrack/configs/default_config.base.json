@@ -4,5 +4,9 @@
   "synthseg_conda_env": null,
   "data_dir": null,
   "cohorts_dir": null,
+  "atlas_dir": {
+    "fetal": null,
+    "neonatal": null
+  },
   "verbosity": 2
 }

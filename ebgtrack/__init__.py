@@ -1,7 +1,7 @@
 from .core.domain_entities.subject import Subject
 from .core.domain_entities import Scan, ScanSet
-from .core.pipeline.pipeline_steps import InputSequencesStep, SRRStep, BrainMaskExtractionStep, BrainVolumeExtractionStep, SegmentationStep, StructuresDivisionStep, SurfaceExtractionStep, SubcorticalFeaturesStep, CorticalFeaturesStep
-from .preprocessing.pipeline_steps import BiasFieldCorrectionStep, PreprocessingBrainMaskExtractionStep, CroppingStep, PreprocessingBrainVolumeExtractionStep, RegistrationStep
+from .core.pipeline.pipeline_steps import InputSequencesStep, SRRStep, BrainMaskExtractionStep, BrainVolumeExtractionStep, AtlasRegistrationStep, SegmentationStep, StructuresDivisionStep, SurfaceExtractionStep, SubcorticalFeaturesStep, CorticalFeaturesStep
+from .preprocessing.pipeline_steps import BiasFieldCorrectionStep, PreprocessingBrainMaskExtractionStep, CroppingStep, PreprocessingBrainVolumeExtractionStep
 from .findings import predefined as _predefined_findings
 from .findings import enums as _findings_enums
 
@@ -40,7 +40,6 @@ class filters:
         has_any_tag,
         has_all_tags,
         matches_custom,
-        custom,
         FilterLevel,
         LogicalOp,
         FilterCondition,
@@ -58,7 +57,6 @@ class steps:
         BrainMaskExtraction = PreprocessingBrainMaskExtractionStep
         Cropping = CroppingStep
         BrainVolumeExtraction = PreprocessingBrainVolumeExtractionStep
-        Registration = RegistrationStep
         
     class pipeline:
         """Main pipeline steps."""
@@ -66,6 +64,7 @@ class steps:
         SRR = SRRStep
         BrainMaskExtraction = BrainMaskExtractionStep
         BrainVolumeExtraction = BrainVolumeExtractionStep
+        AtlasRegistration = AtlasRegistrationStep
         Segmentation = SegmentationStep
         StructuresDivision = StructuresDivisionStep
         SurfaceExtraction = SurfaceExtractionStep
@@ -120,6 +119,8 @@ from .configs.configuration import (
     get_synthseg_use_cpu,
     set_data_dir,
     get_data_dir,
+    set_atlas_dir,
+    get_atlas_dir,
     set_config_value,
     get_config_value,
     get_docker_image,
@@ -160,8 +161,8 @@ from .cohorts import (
 
 # Import status reporting
 from .core.statusreport import (
-    get_subject_status_report,
-    get_scan_status_report,
+    create_subject_status_report,
+    create_scan_status_report,
     get_available_volume_names,
     print_subject_status,
     SubjectStatusReport,
@@ -169,9 +170,9 @@ from .core.statusreport import (
 )
 
 from .cohorts.status import (
-    get_cohort_status_report,
-    get_cohort_volume_availability,
-    filter_subjects_by_volume_availability,
+    create_cohort_status_report,
+    get_cohort_step_availability,
+    filter_subjects_by_step_availability,
     CohortStatusReport,
 )
 
@@ -247,6 +248,8 @@ __all__ = [
     'get_synthseg_use_cpu',
     'set_data_dir',
     'get_data_dir',
+    'set_atlas_dir',
+    'get_atlas_dir',
     'set_config_value',
     'get_config_value',
     'get_docker_image',
@@ -265,14 +268,13 @@ __all__ = [
     'set_config_subcortical_structure_features',
     'get_config_surface_extraction',
     'set_config_surface_extraction',
-    'list_default_config_names',
-    'list_default_config_files_paths',
+    'list_available_modular_config_files',
+    'list_available_modular_config_files_paths',
     'load_default_config_json',
     'DEFAULT_CONFIG_JSON_FILES',
-    'list_available_configs',
-    'list_config_keys',
-    'list_default_config_keys',
-    
+    'list_default_config_sections',
+    'list_current_config_sections',
+
     # Cohort management
     'Cohort',
     'CohortFilter',
@@ -282,15 +284,15 @@ __all__ = [
     'delete_cohort',
     
     # Status reporting
-    'get_subject_status_report',
-    'get_scan_status_report',
+    'create_subject_status_report',
+    'create_scan_status_report',
     'get_available_volume_names',
     'print_subject_status',
     'SubjectStatusReport',
     'ScanStatusReport',
-    'get_cohort_status_report',
-    'get_cohort_volume_availability',
-    'filter_subjects_by_volume_availability',
+    'create_cohort_status_report',
+    'get_cohort_step_availability',
+    'filter_subjects_by_step_availability',
     'CohortStatusReport',
     
     # Pipeline functions

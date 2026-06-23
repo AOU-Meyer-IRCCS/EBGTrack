@@ -207,7 +207,11 @@ class ScanSet:
 
                 src_file = os.path.join(scan_path, file)
                 if os.path.isfile(src_file):
-                    shutil.copy2(src_file, input_dir)
+                    dest_file = os.path.join(input_dir, file)
+                    if os.path.exists(dest_file) and os.path.samefile(src_file, dest_file):
+                        copied_files += 1
+                        continue
+                    shutil.copy2(src_file, dest_file)
                     copied_files += 1
 
             if filename_pattern is not None and copied_files == 0:
@@ -221,7 +225,8 @@ class ScanSet:
                     f"scan_regex '{scan_regex}' does not match file '{os.path.basename(scan_path)}'"
                 )
             dest_file = os.path.join(input_dir, os.path.basename(scan_path))
-            shutil.copy2(scan_path, dest_file)
+            if not (os.path.exists(dest_file) and os.path.samefile(scan_path, dest_file)):
+                shutil.copy2(scan_path, dest_file)
             stored_path = dest_file
 
         # Store scan info with Age object
@@ -296,7 +301,7 @@ class ScanSet:
             List of valid step names that can be used with force_steps parameter.
         """
         from ...core.pipeline.pipeline_steps import (
-            SRRStep, BrainMaskExtractionStep, BrainVolumeExtractionStep,
+            SRRStep, AtlasRegistrationStep, BrainMaskExtractionStep, BrainVolumeExtractionStep,
             SegmentationStep, StructuresDivisionStep, SurfaceExtractionStep,
             CorticalFeaturesStep, SubcorticalFeaturesStep
         )
@@ -304,19 +309,18 @@ class ScanSet:
             BiasFieldCorrectionStep,
             PreprocessingBrainMaskExtractionStep,
             PreprocessingBrainVolumeExtractionStep,
-            CroppingStep,                       
-            RegistrationStep
+            CroppingStep,
         )
-        
+
         return [
             BiasFieldCorrectionStep.STEP_NAME,
             PreprocessingBrainMaskExtractionStep.STEP_NAME,
             PreprocessingBrainVolumeExtractionStep.STEP_NAME,
             CroppingStep.STEP_NAME,
-            RegistrationStep.STEP_NAME,
             SRRStep.STEP_NAME,
             BrainMaskExtractionStep.STEP_NAME,
             BrainVolumeExtractionStep.STEP_NAME,
+            AtlasRegistrationStep.STEP_NAME,
             SegmentationStep.STEP_NAME,
             StructuresDivisionStep.STEP_NAME,
             SurfaceExtractionStep.STEP_NAME,
@@ -410,19 +414,21 @@ class ScanSet:
                     srr_kwargs: Optional[Dict[str, Any]] = None,
                     brain_mask_kwargs: Optional[Dict[str, Any]] = None,
                     brain_volume_kwargs: Optional[Dict[str, Any]] = None,
+                    atlas_kwargs: Optional[Dict[str, Any]] = None,
                     segmentation_kwargs: Optional[Dict[str, Any]] = None,
                     structures_kwargs: Optional[Dict[str, Any]] = None,
                     surface_kwargs: Optional[Dict[str, Any]] = None,
                     cortical_kwargs: Optional[Dict[str, Any]] = None,
                     subcortical_kwargs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Run a complete pipeline.
-        
+
         Main knobs:
           - force_steps / start_from_step / input_from_step: control execution flow.
           - Per-step params (via explicit *_kwargs):
               SRR        -> srr_kwargs (e.g., {"reconstruction_method": "nesvor"})
-              BrainMask  -> brain_mask_kwargs (e.g., {"method": "auto", "dilate_iterations": 6})
+              BrainMask  -> brain_mask_kwargs (e.g., {"method": "auto", "dilate_iterations": 0})
               BrainVolume-> brain_volume_kwargs
+              Atlas      -> atlas_kwargs (e.g., {"transform_type": "SyN"})
               Segmentation -> segmentation_kwargs (e.g., {"force_methods": ["synthseg"], "synthseg_kwargs": {"num_threads": 8}})
               Structures -> structures_kwargs
               Surface    -> surface_kwargs
@@ -465,7 +471,7 @@ class ScanSet:
         step_overrides: Dict[str, Any] = {}
         try:
             from ..pipeline.pipeline_steps import (
-                SRRStep, BrainMaskExtractionStep, BrainVolumeExtractionStep,
+                SRRStep, BrainMaskExtractionStep, BrainVolumeExtractionStep, AtlasRegistrationStep,
                 SegmentationStep, StructuresDivisionStep, SurfaceExtractionStep,
                 CorticalFeaturesStep, SubcorticalFeaturesStep,
             )
@@ -473,6 +479,7 @@ class ScanSet:
                 SRRStep.STEP_NAME: srr_kwargs,
                 BrainMaskExtractionStep.STEP_NAME: brain_mask_kwargs,
                 BrainVolumeExtractionStep.STEP_NAME: brain_volume_kwargs,
+                AtlasRegistrationStep.STEP_NAME: atlas_kwargs,
                 SegmentationStep.STEP_NAME: segmentation_kwargs,
                 StructuresDivisionStep.STEP_NAME: structures_kwargs,
                 SurfaceExtractionStep.STEP_NAME: surface_kwargs,
@@ -590,6 +597,7 @@ class ScanSet:
         srr_kwargs: Optional[Dict[str, Any]] = None,
         brain_mask_kwargs: Optional[Dict[str, Any]] = None,
         brain_volume_kwargs: Optional[Dict[str, Any]] = None,
+        atlas_kwargs: Optional[Dict[str, Any]] = None,
         segmentation_kwargs: Optional[Dict[str, Any]] = None,
         structures_kwargs: Optional[Dict[str, Any]] = None,
         surface_kwargs: Optional[Dict[str, Any]] = None,
@@ -629,6 +637,7 @@ class ScanSet:
             srr_kwargs=srr_kwargs,
             brain_mask_kwargs=brain_mask_kwargs,
             brain_volume_kwargs=brain_volume_kwargs,
+            atlas_kwargs=atlas_kwargs,
             segmentation_kwargs=segmentation_kwargs,
             structures_kwargs=structures_kwargs,
             surface_kwargs=surface_kwargs,
@@ -636,7 +645,7 @@ class ScanSet:
             subcortical_kwargs=subcortical_kwargs,
         )
 
-    def run_custom_pipeline(self, scan_id: str, step_classes: List[Any], force_steps: Optional[Union[List[Union[str, Any]], str]] = None, 
+    def run_custom_pipeline(self, scan_id: str, step_classes: List[Any], force_steps: Optional[Union[List[Union[str, Any]], str]] = None,
                           start_from_step: Optional[Union[str, Any]] = None, needs_reconstruction: bool = True, condition: str = "Neurotypical", **step_overrides) -> Dict[str, Any]:
         """Run a custom pipeline with specified step classes.
 
@@ -717,7 +726,7 @@ class ScanSet:
     def _get_default_step_params(self, step_name: str) -> Dict[str, Any]:
         """Get default parameters for a given step name."""
         from ..pipeline.pipeline_steps import (
-            SRRStep, BrainMaskExtractionStep, BrainVolumeExtractionStep,
+            SRRStep, AtlasRegistrationStep, BrainMaskExtractionStep, BrainVolumeExtractionStep,
             SegmentationStep, StructuresDivisionStep, SurfaceExtractionStep,
             CorticalFeaturesStep, SubcorticalFeaturesStep
         )
@@ -725,17 +734,16 @@ class ScanSet:
         from ...preprocessing.pipeline_steps import (
             BiasFieldCorrectionStep,
             PreprocessingBrainMaskExtractionStep,
-            RegistrationStep
         )
-        
+
         # Default parameters for each step
         default_params = {
             BiasFieldCorrectionStep.STEP_NAME: {"n_proc_n4": 8},
             PreprocessingBrainMaskExtractionStep.STEP_NAME: {"method": "auto", "device": 0},
-            RegistrationStep.STEP_NAME: {"registration": "svort", "svort_version": "v2", "device": 0},
             SRRStep.STEP_NAME: {"reconstruction_method": "nesvor"},
             BrainMaskExtractionStep.STEP_NAME: {"method": "auto"},
             BrainVolumeExtractionStep.STEP_NAME: {},
+            AtlasRegistrationStep.STEP_NAME: {"transform_type": "SyN"},
             SegmentationStep.STEP_NAME: {
                 "methods": [TWAIMethod], 
                 "output_mapping": {"segmentation": "twai"}
@@ -835,47 +843,71 @@ class ScanSet:
     # Single-step execution methods
     # =========================================================================
 
+    def _perform_step(
+        self,
+        scan_id: str,
+        step_class: type,
+        force: bool = False,
+        needs_reconstruction: Optional[bool] = None,
+        **step_kwargs,
+    ) -> bool:
+        """Run a single pipeline step class for one scan."""
+        step_instance = step_class(**step_kwargs)
+        force_steps = [step_class.STEP_NAME] if force else None
+        run_kwargs: Dict[str, Any] = {}
+        if needs_reconstruction is not None:
+            run_kwargs["needs_reconstruction"] = needs_reconstruction
+        result = self.run_custom_pipeline(
+            scan_id, [step_instance], force_steps, **run_kwargs
+        )
+        return result["success"]
+
     def perform_srr(self, scan_id: str, force: bool = False, input_from_step: Optional[str] = None, 
                    input_dir: Optional[str] = None, output_dir: Optional[str] = None, method="nesvor", **kwargs) -> bool:
         """SRR method using pipeline system."""
         from ..pipeline.pipeline_steps import SRRStep
-        
-        step_instance = SRRStep(reconstruction_method=method, input_from_step=input_from_step, **kwargs)
-        step_classes = [step_instance]
-        force_steps = [SRRStep.STEP_NAME] if force else None
-        needs_reconstruction = self._get_needs_reconstruction(scan_id)
-        result = self.run_custom_pipeline(scan_id, step_classes, force_steps, needs_reconstruction=needs_reconstruction)
-        return result["success"]
+        return self._perform_step(
+            scan_id,
+            SRRStep,
+            force=force,
+            needs_reconstruction=self._get_needs_reconstruction(scan_id),
+            reconstruction_method=method,
+            input_from_step=input_from_step,
+            **kwargs,
+        )
     
     def perform_surface_extraction(self, scan_id: str, force: bool = False, input_from_step: Optional[str] = None, 
                                   input_dir: Optional[str] = None, output_dir: Optional[str] = None) -> bool:
         """Surface extraction method using pipeline system."""
         from ..pipeline.pipeline_steps import SurfaceExtractionStep
-        step_instance = SurfaceExtractionStep(input_from_step=input_from_step)
-        step_classes = [step_instance]
-        force_steps = [SurfaceExtractionStep.STEP_NAME] if force else None
-        result = self.run_custom_pipeline(scan_id, step_classes, force_steps)
-        return result["success"]    
+        return self._perform_step(
+            scan_id,
+            SurfaceExtractionStep,
+            force=force,
+            input_from_step=input_from_step,
+        )
     
     def perform_cortical_features_extraction(self, scan_id: str, force: bool = False, input_from_step: Optional[str] = None, 
                                             input_dir: Optional[str] = None, output_dir: Optional[str] = None) -> bool:
         """Cortical features method using pipeline system."""
         from ..pipeline.pipeline_steps import CorticalFeaturesStep
-        step_instance = CorticalFeaturesStep(input_from_step=input_from_step)
-        step_classes = [step_instance]
-        force_steps = [CorticalFeaturesStep.STEP_NAME] if force else None
-        result = self.run_custom_pipeline(scan_id, step_classes, force_steps)
-        return result["success"]   
+        return self._perform_step(
+            scan_id,
+            CorticalFeaturesStep,
+            force=force,
+            input_from_step=input_from_step,
+        )
 
     def perform_subcortical_features_extraction(self, scan_id: str, force: bool = False, input_from_step: Optional[str] = None, 
                                                input_dir: Optional[str] = None, output_dir: Optional[str] = None) -> bool:
         """Subcortical features method using pipeline system."""
         from ..pipeline.pipeline_steps import SubcorticalFeaturesStep
-        step_instance = SubcorticalFeaturesStep(input_from_step=input_from_step)
-        step_classes = [step_instance]
-        force_steps = [SubcorticalFeaturesStep.STEP_NAME] if force else None
-        result = self.run_custom_pipeline(scan_id, step_classes, force_steps)
-        return result["success"]
+        return self._perform_step(
+            scan_id,
+            SubcorticalFeaturesStep,
+            force=force,
+            input_from_step=input_from_step,
+        )
 
     def run_preprocessing_pipeline(
         self,
@@ -1014,7 +1046,7 @@ class ScanSet:
             - "input" / "input_sequences": Input sequence mosaic
             - "bias_field" / "bfc": Bias field correction
             - "crop" / "cropping": Cropped volumes
-            - "registration" / "reg": Registered slices
+            - "atlas" / "atlas_registration" / "registration" / "reg": Atlas-registered volume
         """
         from ...visualizations.plotter import SubjectPlotter
         from ...visualizations.style import EBGTrackStyle, ThemeType

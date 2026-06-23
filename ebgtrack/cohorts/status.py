@@ -362,9 +362,3 @@ def print_cohort_status(cohort: 'Cohort',
                 print_error(f"    Missing: {', '.join(subjects_missing)}")
             else:
                 print_success(f"    Missing: None")
-
-
-# Backward compatibility aliases
-get_cohort_status_report = create_cohort_status_report
-get_cohort_volume_availability = get_cohort_step_availability
-filter_subjects_by_volume_availability = filter_subjects_by_step_availability

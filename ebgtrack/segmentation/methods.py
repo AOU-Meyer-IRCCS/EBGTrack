@@ -11,6 +11,9 @@ from ..utils.print_utils import print_progress, print_error, print_file, print_w
 from ..utils.exceptions import ValidationError, ConfigurationError, FileNotFound, ProcessingError
 from ..configs.configuration import get_twai_repository_path, get_docker_image, get_synthseg_repository_path, get_synthseg_conda_env, get_synthseg_use_cpu, CCFIX_DIR
 import platform
+
+_SUBPROCESS_TEXT_KWARGS = {"text": True, "encoding": "utf-8", "errors": "replace"}
+
 # --- Helper Functions ---
 
 def _is_windows() -> bool:
@@ -63,13 +66,14 @@ def _build_docker_chown_command(uid: Optional[str], gid: Optional[str], path: st
     """Build chown command for Docker, handling Windows case"""
     if _is_windows() or uid is None or gid is None:
         return ""
-    return f" && chown -R {uid}:{gid} {path}"
+    # Ownership fixup must not fail the segmentation if chown is unavailable in the container.
+    return f" && (chown -R {uid}:{gid} {path} || true)"
 
 def _resolve_conda_env_path(env_name: str) -> Optional[str]:
     """Resolve conda environment name to path using conda env list."""
     try:
         # Run conda env list to get all environments
-        result = subprocess.run(["conda", "env", "list"], capture_output=True, text=True)
+        result = subprocess.run(["conda", "env", "list"], capture_output=True, **_SUBPROCESS_TEXT_KWARGS)
         if result.returncode == 0:
             for line in result.stdout.splitlines():
                 # Skip comments and empty lines
@@ -231,7 +235,7 @@ class TWAIMethod(SegmentationMethod):
         chown_cmd = _build_docker_chown_command(uid, gid, "/output/backboneAI")
         print_progress(f"[{self.name}] Input mounted at {docker_input_mount}, output at {docker_output_mount}, repo at {docker_repo_mount}")
         docker_command = [
-            "docker", "run", "--ipc=host", "--gpus", "all",
+            "docker", "run", "--rm", "--ipc=host", "--gpus", "all",
             "-v", f"{docker_input_mount}:/input",
             "-v", f"{docker_output_mount}:/output",
             "-v", f"{docker_repo_mount}:/workspace/twai",
@@ -239,24 +243,41 @@ class TWAIMethod(SegmentationMethod):
             "bash", "-c",
             (f"cd /workspace/twai && python run_segment.py --input /input/{input_filename} "
              f"--ga {age} --condition {condition} --output_folder /output "
-             f"--mask /input/{mask_filename} --only_backbone {chown_cmd}")
+             f"--mask /input/{mask_filename} --only_backbone{chown_cmd}"),
         ]
         
         print_progress(f"[{self.name}] Running Docker command...")
-        result = subprocess.run(docker_command, capture_output=True, text=True)
+        result = subprocess.run(docker_command, capture_output=True, **_SUBPROCESS_TEXT_KWARGS)
         
         # Print stdout and stderr for debugging
         if result.stdout:
             print_file(f"[{self.name}] Docker stdout:\n{result.stdout}")
         if result.stderr:
             print_file(f"[{self.name}] Docker stderr:\n{result.stderr}")
-            
-        if result.returncode != 0:
-            print_error(f"[{self.name}] Docker execution failed with return code {result.returncode}")
-            return False, None
 
         scan_dir = os.path.join(output_dir, "backboneAI")
         print_file(f"[{self.name}] Checking for output in {scan_dir}")
+
+        if os.path.exists(scan_dir):
+            for file in os.listdir(scan_dir):
+                print_file(f"[{self.name}] Found output file: {file}")
+                if file.endswith(".nii.gz"):
+                    if result.returncode != 0:
+                        print_warning(
+                            f"[{self.name}] Docker exited with code {result.returncode}, "
+                            "but segmentation output was found and will be used."
+                        )
+                    final_output_path = os.path.join(output_dir, self.output_file_name)
+                    shutil.move(os.path.join(scan_dir, file), final_output_path)
+                    _remove_directory_with_permissions(scan_dir)
+                    return True, final_output_path
+
+        if result.returncode != 0:
+            print_error(f"[{self.name}] Docker execution failed with return code {result.returncode}")
+            if result.stderr:
+                tail = result.stderr[-2000:] if len(result.stderr) > 2000 else result.stderr
+                print_error(f"[{self.name}] Docker stderr (tail):\n{tail}")
+            return False, None
         
         # Debug: List all files in output_dir and subdirectories
         print_file(f"[{self.name}] Listing all contents in output_dir: {output_dir}")
@@ -266,20 +287,11 @@ class TWAIMethod(SegmentationMethod):
             for f in files:
                 full_path = os.path.join(root, f)
                 print_file(f"[{self.name}]   FILE: {full_path} ({os.path.getsize(full_path)} bytes)")
-        
-        if os.path.exists(scan_dir):
-            for file in os.listdir(scan_dir):
-                print_file(f"[{self.name}] Found output file: {file}")
-                if file.endswith(".nii.gz"):
-                    final_output_path = os.path.join(output_dir, self.output_file_name)
-                    shutil.move(os.path.join(scan_dir, file), final_output_path)
-                    _remove_directory_with_permissions(scan_dir)
-                    return True, final_output_path
-        else:
+
+        if not os.path.exists(scan_dir):
             raise FileNotFound(scan_dir, {"message": f"[{self.name}] Directory does not exist"})
         
         raise FileNotFound(f"{scan_dir}/*.nii.gz", {"message": f"[{self.name}] Output .nii.gz file not found"})
-        return False, None
 
 class DHCPMethod(SegmentationMethod):
     """Implementation of the dHCP structural pipeline method.
@@ -334,7 +346,7 @@ class DHCPMethod(SegmentationMethod):
         ]
         
         print_progress(f"[{self.name}] Running Docker command...")
-        result = subprocess.run(docker_command, capture_output=True, text=True)
+        result = subprocess.run(docker_command, capture_output=True, **_SUBPROCESS_TEXT_KWARGS)
         if result.returncode != 0:
             print_error(f"[{self.name}] Docker execution failed. Stderr:\n{result.stderr}")
             _remove_directory_with_permissions(dhcp_temp_dir)
@@ -398,7 +410,7 @@ class SVRTKMethod(SegmentationMethod):
         ]
 
         print_progress(f"[{self.name}] Running Docker command...")
-        result = subprocess.run(docker_command, capture_output=True, text=True)
+        result = subprocess.run(docker_command, capture_output=True, **_SUBPROCESS_TEXT_KWARGS)
         _remove_directory_with_permissions(svrtk_input_dir) # Clean up temp input dir
         if result.returncode != 0:
             print_error(f"[{self.name}] Docker execution failed. Stderr:\n{result.stderr}")
@@ -493,7 +505,7 @@ class BIBSNetMethod(SegmentationMethod):
         ]
 
         print_progress(f"[{self.name}] Running Docker command...")
-        result = subprocess.run(docker_command, capture_output=True, text=True)
+        result = subprocess.run(docker_command, capture_output=True, **_SUBPROCESS_TEXT_KWARGS)
         if result.returncode != 0:
             print_error(f"[{self.name}] Docker execution failed. Stderr:\n{result.stderr}")
             _remove_directory_with_permissions(bids_input_root)
@@ -598,7 +610,7 @@ class SynthSegMethod(SegmentationMethod):
             # This avoids cuBLAS failures on systems with older TF/CUDA combos.
             run_env["CUDA_VISIBLE_DEVICES"] = "-1"
 
-        result = subprocess.run(cmd_to_run, capture_output=True, text=True, shell=use_shell, env=run_env)
+        result = subprocess.run(cmd_to_run, capture_output=True, shell=use_shell, env=run_env, **_SUBPROCESS_TEXT_KWARGS)
 
         if result.returncode == 0 and os.path.exists(final_output_path):
             # SynthSeg may write outputs on a different voxel grid than the input (often 2x downsampled).

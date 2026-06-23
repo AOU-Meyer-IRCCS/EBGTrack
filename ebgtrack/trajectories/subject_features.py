@@ -35,7 +35,7 @@ class SubjectFeatureContainer:
         """
         self.subject = subject
         self.data = pd.DataFrame(columns=[
-            'scan_age', 'scan_type', 'feature', 'structure', 'hemisphere', 
+            'scan_id', 'scan_age', 'scan_type', 'feature', 'structure', 'hemisphere',
             'values', 'original_scan_age', 'ga_at_birth'
         ])
         self.cortical_features = get_config_value("cortical_features")["metrics"]
@@ -95,12 +95,12 @@ class SubjectFeatureContainer:
             }
         }
 
-    def add_feature_data(self, scan_age: float, scan_type: str, feature: str, 
-                           structure: str, hemisphere: str, values: np.ndarray, 
-                           ga_at_birth: Optional[float] = None):
+    def add_feature_data(self, scan_age: float, scan_type: str, feature: str,
+                           structure: str, hemisphere: str, values: np.ndarray,
+                           ga_at_birth: Optional[float] = None, scan_id: Optional[str] = None):
         """
         Adds a new row of feature data to the subject's DataFrame with age normalization.
-        
+
         Args:
             scan_age: Age at scan
             scan_type: Type of scan ('fetal' or 'neonatal')
@@ -109,11 +109,12 @@ class SubjectFeatureContainer:
             hemisphere: Hemisphere ('l', 'r', or 'bilateral')
             values: Feature values array
             ga_at_birth: Gestational age at birth (required for neonatal scans)
+            scan_id: Unique identifier of the scan this observation comes from
         """
         # Use subject's ga_at_birth if available
         if ga_at_birth is None:
             ga_at_birth = getattr(self.subject, 'ga_at_birth', None)
-        
+
         # Normalize age based on scan type
         normalized_age = scan_age
         if scan_type == 'neonatal':
@@ -121,14 +122,15 @@ class SubjectFeatureContainer:
                 raise ValidationError("ga_at_birth is required for neonatal scans")
             # For neonatal scans: normalized_age = ga_at_birth + postnatal_age
             normalized_age = ga_at_birth + scan_age
-        
+
         new_row = pd.DataFrame([{
+            'scan_id': scan_id,
             'scan_age': normalized_age,  # Use normalized age
             'original_scan_age': scan_age,  # Keep original age for reference
             'scan_type': scan_type,
-            'feature': feature, 
-            'structure': structure, 
-            'hemisphere': hemisphere, 
+            'feature': feature,
+            'structure': structure,
+            'hemisphere': hemisphere,
             'values': values,
             'ga_at_birth': ga_at_birth
         }])
@@ -137,7 +139,7 @@ class SubjectFeatureContainer:
     def load_cortical_features_from_scan(self, scan_id: str, scan_type: Literal["fetal", "neonatal"]):
         """
         Load cortical features from a specific scan using the subject's scan managers.
-        
+
         Args:
             scan_id: The unique identifier of the scan
             scan_type: The type of scan ("fetal" or "neonatal")
@@ -148,27 +150,27 @@ class SubjectFeatureContainer:
             if features_df is None:
                 print_warning(f"No cortical features found for {scan_type} scan {scan_id}")
                 return
-            
+
             # Get scan info to extract age
             scan_manager = self.subject.fetal if scan_type == "fetal" else self.subject.neonatal
             scan = scan_manager._get_scan_info(scan_id)
-            
+
             # Use appropriate age based on scan type
             if scan_type == "neonatal":
                 age = scan.postnatal_age if scan.postnatal_age is not None else scan.gestational_age
             else:
                 age = scan.gestational_age
-            
-            self.add_cortical_features(features_df, age, scan_type)
+
+            self.add_cortical_features(features_df, age, scan_type, scan_id=scan_id)
             print_success(f"Loaded cortical features from {scan_type} scan {scan_id}")
-            
+
         except Exception as e:
             print_error(f"Error loading cortical features from {scan_type} scan {scan_id}: {str(e)}")
 
     def load_subcortical_features_from_scan(self, scan_id: str, scan_type: Literal["fetal", "neonatal"]):
         """
         Load subcortical features from a specific scan using the subject's scan managers.
-        
+
         Args:
             scan_id: The unique identifier of the scan
             scan_type: The type of scan ("fetal" or "neonatal")
@@ -179,52 +181,60 @@ class SubjectFeatureContainer:
             if features_df is None:
                 print_warning(f"No subcortical features found for {scan_type} scan {scan_id}")
                 return
-            
+
             # Get scan info to extract age
             scan_manager = self.subject.fetal if scan_type == "fetal" else self.subject.neonatal
             scan = scan_manager._get_scan_info(scan_id)
-            
+
             # Use appropriate age based on scan type
             if scan_type == "neonatal":
                 age = scan.postnatal_age if scan.postnatal_age is not None else scan.gestational_age
             else:
                 age = scan.gestational_age
-            
-            self.add_subcortical_features(features_df, age, scan_type)
+
+            self.add_subcortical_features(features_df, age, scan_type, scan_id=scan_id)
             print_success(f"Loaded subcortical features from {scan_type} scan {scan_id}")
-            
+
         except Exception as e:
             print_error(f"Error loading subcortical features from {scan_type} scan {scan_id}: {str(e)}")
 
-    def enroll_features(self):
+    def enroll_features(self, feature_types: Optional[List[Literal["cortical", "subcortical"]]] = None):
         """
         Load all available features from all scans for this subject.
         """
+        if feature_types is None:
+            feature_types = ["cortical", "subcortical"]
+
         print_progress(f"Loading all features for subject {self.subject.id}...")
         
         # Load fetal scan features
-        for scan_id in self.subject.fetal_scans:
+        for scan_id in self.subject.fetal.scans:
             print_progress(f"Loading features from fetal scan {scan_id}...")
-            self.load_cortical_features_from_scan(scan_id, "fetal")
-            self.load_subcortical_features_from_scan(scan_id, "fetal")
+            if "cortical" in feature_types:
+                self.load_cortical_features_from_scan(scan_id, "fetal")
+            if "subcortical" in feature_types:
+                self.load_subcortical_features_from_scan(scan_id, "fetal")
         
         # Load neonatal scan features
-        for scan_id in self.subject.neonatal_scans:
+        for scan_id in self.subject.neonatal.scans:
             print_progress(f"Loading features from neonatal scan {scan_id}...")
-            self.load_cortical_features_from_scan(scan_id, "neonatal")
-            self.load_subcortical_features_from_scan(scan_id, "neonatal")
+            if "cortical" in feature_types:
+                self.load_cortical_features_from_scan(scan_id, "neonatal")
+            if "subcortical" in feature_types:
+                self.load_subcortical_features_from_scan(scan_id, "neonatal")
         
         print_success(f"Completed loading all features for subject {self.subject.id}")
 
-    def add_cortical_features(self, features_df: pd.DataFrame, scan_age: float, scan_type: str, ga_at_birth: Optional[float] = None):
+    def add_cortical_features(self, features_df: pd.DataFrame, scan_age: float, scan_type: str, ga_at_birth: Optional[float] = None, scan_id: Optional[str] = None):
         """
         Helper function to load data from a DataFrame containing paths to mesh files.
-        
+
         Args:
             features_df: DataFrame with the columns 'structure', 'structure_path', and 'feature'.
             scan_age: The age at the time of the scan.
             scan_type: The type of scan (e.g., "fetal" or "neonatal").
             ga_at_birth: Gestational age at birth (required for neonatal scans).
+            scan_id: Unique identifier of the scan these features come from.
         """
         print_progress(f"Loading cortical features for scan at age {scan_age}...")
         for row in features_df.itertuples():
@@ -258,22 +268,24 @@ class SubjectFeatureContainer:
                     structure=structure_name,
                     hemisphere=hemisphere,
                     values=feature_values,
-                    ga_at_birth=ga_at_birth
+                    ga_at_birth=ga_at_birth,
+                    scan_id=scan_id
                 )
             except Exception as e:
                 print_error(f"Error processing row {row.Index}: {e}")
         print_success(f"Loading of cortical features for scan at age {scan_age} complete.")
 
-    def add_subcortical_features(self, features_df: pd.DataFrame, scan_age: float, scan_type: str, ga_at_birth: Optional[float] = None):
+    def add_subcortical_features(self, features_df: pd.DataFrame, scan_age: float, scan_type: str, ga_at_birth: Optional[float] = None, scan_id: Optional[str] = None):
         """
         Helper function to load subcortical features from a DataFrame.
-        
+
         Args:
-            features_df: DataFrame containing subcortical features data, where the index contains 
+            features_df: DataFrame containing subcortical features data, where the index contains
                         structure names and columns contain feature names.
             scan_age: The age at the time of the scan.
             scan_type: The type of scan (e.g., "fetal" or "neonatal").
             ga_at_birth: Gestational age at birth (required for neonatal scans).
+            scan_id: Unique identifier of the scan these features come from.
         """
         print_progress(f"Loading subcortical features from DataFrame for scan at age {scan_age}...")
         
@@ -303,7 +315,8 @@ class SubjectFeatureContainer:
                             structure=detected_structure,
                             hemisphere='bilateral',
                             values=np.array(asym_values, dtype=float),
-                            ga_at_birth=ga_at_birth
+                            ga_at_birth=ga_at_birth,
+                            scan_id=scan_id
                         )
                     continue
                 
@@ -330,7 +343,8 @@ class SubjectFeatureContainer:
                             structure=structure_name,
                             hemisphere=hemisphere,
                             values=np.array([feature_value]),
-                            ga_at_birth=ga_at_birth
+                            ga_at_birth=ga_at_birth,
+                            scan_id=scan_id
                         )
                         
             except Exception as e:

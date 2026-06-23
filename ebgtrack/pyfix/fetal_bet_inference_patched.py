@@ -85,6 +85,23 @@ class FetalTestData:
         return test_dataloader, test_transforms_list
 
 
+def _load_model_weights(model, saved_model_path, device, n_gpu):
+    """Load Fetal-BET weights saved with or without DataParallel wrapping."""
+    state_dict = torch.load(saved_model_path, map_location=device)
+
+    if n_gpu > 1:
+        model = torch.nn.DataParallel(model)
+        model.to(device)
+    else:
+        model.to(device)
+        # Checkpoints from multi-GPU training use a leading 'module.' prefix.
+        if any(key.startswith("module.") for key in state_dict):
+            state_dict = {key[len("module."):]: value for key, value in state_dict.items()}
+
+    model.load_state_dict(state_dict)
+    return model
+
+
 def inference(args):
     model = AttentionUnet(
         spatial_dims=2,
@@ -98,13 +115,7 @@ def inference(args):
     )
 
     device = args.device
-    if args.n_gpu > 1:
-        model = torch.nn.DataParallel(model)
-        model.to(device)
-    else:
-        model.to(device)
-
-    model.load_state_dict(torch.load(args.saved_model_path, map_location=device))
+    model = _load_model_weights(model, args.saved_model_path, device, args.n_gpu)
     model.eval()
 
     fetal_test_data = FetalTestData(args.data_path)
