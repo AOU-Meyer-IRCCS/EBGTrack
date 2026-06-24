@@ -240,8 +240,30 @@ subject.features.pial.l.curvature.get_stats()
 
 Model growth trajectories and analyze feature development over gestational age.
 
+See **[04_trajectories.ipynb](examples/04_trajectories.ipynb)** for a complete tutorial.
+
 ```python
-# example code for trajectory analysis will be added here in future updates
+from ebgtrack.trajectories import LinearModel
+from ebgtrack.cohorts.filters import has_finding
+from ebgtrack.findings import CerebellumHypoplasia
+
+# Fit a growth curve directly on an accessor's (age, value) pairs
+# volume_mm3 is already scalar per scan, so no reduction is needed here
+# (reduction is only required for vertex-level cortical features like lgi/curvature)
+model = cohort.features.cerebellum.l.volume_mm3.fit_model(LinearModel)
+model.predict([25, 30, 35])  # weeks GA -> predicted volume
+
+# Or let EBGTrack pick the best-fitting model by AIC
+best_model, best_model_name, aic_scores = cohort.features.cerebellum.l.volume_mm3.select_best_model()
+
+# Fit a normative trajectory on a reference set, then flag deviating subjects
+detector = cohort.features.cerebellum.l.volume_mm3.fit_anomaly_detector(
+    reference=~has_finding(CerebellumHypoplasia),
+    model_class=LinearModel,
+    full_cohort=cohort,
+)
+result = detector.flag(test=has_finding(CerebellumHypoplasia), method="residual_zscore", full_cohort=cohort)
+detector.plot()
 ```
 
 
@@ -254,6 +276,7 @@ The `examples/` directory contains interactive Jupyter notebooks demonstrating k
 - **[01_subjects.ipynb](examples/01_subjects.ipynb)**: Creating subjects and managing scans
 - **[02_pipelines.ipynb](examples/02_pipelines.ipynb)**: Running processing pipelines
 - **[03_cohorts.ipynb](examples/03_cohorts.ipynb)**: Cohort management and filtering
+- **[04_trajectories.ipynb](examples/04_trajectories.ipynb)**: Growth trajectory modeling, anomaly detection, and longitudinal prediction
 
 Each notebook includes practical examples and explanations to help you get started quickly.
 EBGTrack is under active development, and more examples will be added over time.
