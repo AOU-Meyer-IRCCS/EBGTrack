@@ -1,0 +1,37 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the paper below."
+title: "EBGTrack: Early Brain Growth Tracking"
+version: 0.1.0
+license: MIT
+repository-code: "https://github.com/AOU-Meyer-IRCCS/EBGTrack"
+authors:
+  - family-names: Correnti
+    given-names: Francesco
+  - family-names: Fiori
+    given-names: Simona
+  - family-names: Guerrini
+    given-names: Renzo
+  - family-names: Lenge
+    given-names: Matteo
+keywords:
+  - fetal MRI
+  - neonatal MRI
+  - brain development
+  - growth trajectories
+preferred-citation:
+  type: conference-paper
+  title: "Tracking Structural Patterns in Early Brain Growth: an Automated Pipeline for Longitudinal Fetal and Neonatal MRI"
+  authors:
+    - family-names: Correnti
+      given-names: Francesco
+    - family-names: Fiori
+      given-names: Simona
+    - family-names: Guerrini
+      given-names: Renzo
+    - family-names: Lenge
+      given-names: Matteo
+  collection-title: "2025 IEEE International Conference on Metrology for eXtended Reality, Artificial Intelligence and Neural Engineering (MetroXRAINE)"
+  year: 2025
+  start: 972
+  end: 977
+  doi: "10.1109/MetroXRAINE66377.2025.11340175"

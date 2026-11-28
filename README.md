@@ -1,5 +1,7 @@
 <div align="center">
   <img src="images/ebgtrack-logo-ref.png" alt="EBGTrack Logo" width="350">
+
+  [![Paper](https://img.shields.io/badge/paper-IEEE%20MetroXRAINE%202025-blue)](https://doi.org/10.1109/MetroXRAINE66377.2025.11340175) [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
   
   **EBGTrack** (Early Brain Growth Tracking) is a comprehensive Python package designed for the processing, analysis, and tracking of fetal and neonatal brain development using MRI data. It provides a complete framework for managing subjects, executing complex processing pipelines (reconstruction, segmentation, surface extraction), extracting morphological features, and analyzing growth trajectories across gestational and postnatal ages.
   
